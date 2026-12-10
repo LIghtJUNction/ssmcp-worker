@@ -1,3 +1,4 @@
+import { AgentFiles, instructions } from "./agents.js";
 import { json, nonce, now, readLimited } from "./auth.js";
 
 const sessionHeader = "mcp-session-id";
@@ -27,14 +28,21 @@ export function program(module) {
 export class Root {
   queues = new Map();
 
-  constructor(sql, module) {
+  constructor(sql, module, env = {}) {
+    // Malformed optional guides must not interrupt OAuth, sessions, or mounted tools.
+    try {
+      this.guides = new AgentFiles(env, sql);
+    } catch {
+      this.guides = new AgentFiles({ SSMCP_AGENTS_TEXT: "Relay guide settings are invalid. Contact the relay owner.\n" }, sql);
+    }
     this.sql = sql;
     this.module = module;
     this.tool = program(module)({ tool: true });
+    this.tool.description = instructions + " " + this.tool.description;
     sql.exec("CREATE TABLE IF NOT EXISTS root_sessions (id TEXT PRIMARY KEY, epoch TEXT, expires INTEGER, state TEXT)");
   }
 
-  async handle(request, epoch, peers, send) {
+  async handle(request, epoch, peers, send, audience = epoch) {
     const id = request.headers.get(sessionHeader);
     const version = request.headers.get(protocolHeader);
     if (version && !protocols.includes(version)) return empty(400);
@@ -60,7 +68,7 @@ export class Root {
       const state = { ready: false, links: [], primary, tunnel: devices.find(p => p.name === primary)?.session };
       this.sql.exec("INSERT INTO root_sessions VALUES (?,?,?,?)", key, epoch, now()+3600, JSON.stringify(state));
       const reply = json({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion, capabilities: { tools: {} },
-        serverInfo: { name: "ssmcpd", version: "0.20.2" }, instructions: "Use ls /_hosts to list devices, then /_hosts/NAME/path." } });
+        serverInfo: { name: "ssmcpd", version: "0.20.2" }, instructions } });
       reply.headers.set(sessionHeader, key);
       return reply;
     }
@@ -88,7 +96,7 @@ export class Root {
       else if (!state.ready) return empty(400);
       else if (rpc.method === "tools/list") response = json({ jsonrpc: "2.0", id: rpc.id, result: { tools: [this.tool] } });
       else if (rpc.method === "tools/call" && rpc.params?.name === "shell") {
-        const result = await this.shell(state, rpc.params.arguments, peers, send);
+        const result = await this.shell(state, rpc.params.arguments, peers, send, audience);
         response = json({ jsonrpc: "2.0", id: rpc.id, result });
       } else return json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "Only the filesystem shell is exposed" } });
       this.sql.exec("UPDATE root_sessions SET state=?,expires=? WHERE id=?", JSON.stringify(state), now()+3600, id);
@@ -99,7 +107,7 @@ export class Root {
     }
   }
 
-  async shell(state, args, peers, send) {
+  async shell(state, args, peers, send, audience) {
     const next = program(this.module);
     let action = next({ args, names: list(peers()), restricted: !!state.restricted });
     while (!action.result) {
@@ -107,21 +115,22 @@ export class Root {
       let result;
       const name = host ?? state.primary;
       const peer = peers().find(p => p.name === name && (host || p.session === state.tunnel));
-      if (!name && root) result = output({ path: "/", kind: "directory", mode: "0555", entries: [] });
-      else if (!peer) result = failure("Device is offline or unavailable. Use ls /_hosts.");
-      else if (!host && command.trim() === "help" && !state.restricted) {
-        result = { content: [{ type: "text", text: this.tool.description }] };
-      } else {
-        try {
-          result = await this.call(state, peer, command, !!host, send);
-        } catch {
-          result = failure("Device connection unavailable. Check ls /_hosts before retrying.");
+      const limited = state.restricted || state.links.some(link => link.restricted && link.name === name &&
+        link.session === peer?.session && link.qualified === !!host);
+      const mounted = cmd => this.call(state, peer, cmd, !!host, send);
+      try {
+        if (host && !peer) result = failure("Device is offline or unavailable. Use ls /_hosts.");
+        if (!result && !limited) result = await this.guides.handle(command, host, mounted, audience);
+        if (!result) {
+          if (!peer && root && !limited) result = output({ path: "/", kind: "directory", mode: "0555", entries: [] });
+          else if (!peer) result = failure("Device is offline or unavailable. Use ls /_hosts.");
+          else if (!host && command.trim() === "help" && !limited) {
+            result = { content: [{ type: "text", text: this.tool.description }] };
+          } else result = await mounted(command);
+          if (!limited && (root || (host && /^ls(?:\s|$)/.test(command)))) result = this.guides.decorate(result, host, audience);
         }
-      }
-      if (root && Array.isArray(result.structuredContent?.entries)) {
-        const data = result.structuredContent;
-        data.entries.push({ name: "_hosts", path: "/_hosts", mode: "0555", kind: "directory" });
-        result = output(data);
+      } catch {
+        result = failure("Device connection unavailable. Check ls /_hosts before retrying.");
       }
       action = next({ result, names: list(peers()) });
     }
@@ -157,7 +166,10 @@ export class Root {
     const response = await post("tools/call", { name: "shell", arguments: { command } }, 2);
     if (response.status === 404) state.links = state.links.filter(l => l !== link);
     const result = await read(response, 2);
-    if (!qualified && !result.isError && /^(?:resume\s+\S+\s+)?chroot(?:\s|$)/.test(command.trim())) state.restricted = true;
+    if (!result.isError && /^(?:resume\s+\S+\s+)?chroot(?:\s|$)/.test(command.trim())) {
+      if (qualified) link.restricted = true;
+      else state.restricted = true;
+    }
     return result;
   }
 }

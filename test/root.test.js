@@ -6,7 +6,7 @@ import { Root } from "../src/root.js";
 
 const wasm = new WebAssembly.Module(readFileSync(new URL("../.wrangler/receiver/ssmcpd.wasm", import.meta.url)));
 
-async function setup(t) {
+async function setup(t, env = {}) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const sql = { exec(q,...args) {
@@ -22,11 +22,15 @@ async function setup(t) {
     assert.equal(id, "channel-" + peer.name);
     if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
     calls.push([peer.name, rpc.params.arguments.command]);
-    const data = { path: "/", entries: [{ path: "/bin" }], device: peer.name };
+    if (rpc.params.arguments.command === 'read {"path":"/SKILLS.md"}') {
+      return Response.json({ id: rpc.id, result: { content: [{ type: "text", text: "manual" }],
+        structuredContent: { path: "/SKILLS.md", text: "manual" } } });
+    }
+    const data = { path: "/", entries: [{ path: "/bin" }, { path: "/SKILLS.md" }], device: peer.name };
     if (rpc.params.arguments.command.startsWith("cd ")) data.context = "a".repeat(32);
     return Response.json({ id: rpc.id, result: { content: [{ type: "text", text: peer.name }], structuredContent: data } });
   };
-  const root = new Root(sql, wasm);
+  const root = new Root(sql, wasm, env);
   const headers = { "content-type": "application/json" };
   const request = (method, params, id, epoch = "A") => root.handle(new Request("https://relay.test/mcp", {
     method: method ? "POST" : "DELETE", headers,
@@ -79,4 +83,77 @@ test("ssmcpd parser handles lists, interpreters and context changes on the selec
   await shell("chroot /bin");
   await shell("ls /_hosts/phone");
   assert.deepEqual(calls.at(-1), ["light","ls /_hosts/phone"]);
+});
+
+test("server and private user guides are read-only and available without devices", async t => {
+  const { calls, request, open, shell } = await setup(t, {
+    SSMCP_AGENTS_TEXT: "A世界", SSMCP_USER_AGENTS_TEXT: "personal",
+    SSMCP_SKILLS_JSON: JSON.stringify({ server: { notes: "server notes" }, user: { other: "my notes" } }),
+  });
+  await open();
+  const tool = (await (await request("tools/list", {}, 7)).json()).result.tools[0];
+  assert.match(tool.description, /\/AGENTS\.md/);
+  assert.doesNotMatch(tool.description, /personal|my notes/);
+  const root = (await shell("ls /")).structuredContent.entries;
+  assert.deepEqual(root.map(node => node.path), ["/AGENTS.md", "/_skills", "/_users", "/_hosts"]);
+  assert.equal(root[0].size, 7);
+  assert.equal((await shell("stat /AGENTS.md")).structuredContent.mode, "0444");
+  assert.equal((await shell("read /SKILLS.md")).structuredContent.text, "A世界");
+  assert.deepEqual((await shell('read {"path":"/AGENTS.md","limit":3}')).structuredContent,
+    { path: "/AGENTS.md", text: "A", offset: 0, next_offset: 1, size: 7, eof: false });
+  assert.equal((await shell('read {"path":"/AGENTS.md","offset":1,"encoding":"base64"}')).structuredContent.base64,
+    Buffer.from("世界").toString("base64"));
+  assert.equal((await shell("read /AGENTS.md && read /_users/me/AGENTS.md")).structuredContent.stdout, "A世界personal");
+  assert.deepEqual((await shell("ls /_users")).structuredContent.entries.map(e => e.name), ["me"]);
+  assert.equal((await shell("read /_users/other/AGENTS.md")).isError, true);
+  assert.deepEqual((await shell("ls /_skills")).structuredContent.entries.map(e => e.name), ["notes"]);
+  assert.equal((await shell("read /_skills/notes/SKILL.md")).structuredContent.text, "server notes");
+  assert.equal((await shell("read /_users/me/_skills/other/SKILL.md")).structuredContent.text, "my notes");
+  assert.equal((await shell("read /_skills/other/SKILL.md")).isError, true);
+  assert.equal((await shell("read /_hosts/phone/AGENTS.md")).isError, true);
+  assert.deepEqual(calls, []);
+});
+
+test("device guides preserve mounts and fetch the publisher manual only on demand", async t => {
+  const { calls, devices, open, shell } = await setup(t, {
+    SSMCP_DEVICE_AGENTS_JSON: '{"light":"host guide","offline":"not available"}',
+    SSMCP_SKILLS_JSON: { devices: { light: { build: "use cargo" } } },
+  });
+  devices.push({ name: "light", session: "a" }, { name: "phone", session: "b" });
+  await open();
+  const ls = (await shell("ls /_hosts/light")).structuredContent.entries;
+  assert.deepEqual(ls.map(e => e.path), ["/_hosts/light/bin", "/_hosts/light/AGENTS.md", "/_hosts/light/_skills"]);
+  calls.length = 0;
+  assert.equal((await shell("read /_hosts/light/AGENTS.md")).structuredContent.text, "host guide");
+  assert.equal((await shell("read /_hosts/light/SKILLS.md")).structuredContent.text, "host guide");
+  assert.equal((await shell("read /_hosts/phone/AGENTS.md")).structuredContent.text, "");
+  assert.equal((await shell("read /_hosts/offline/AGENTS.md")).isError, true);
+  assert.equal((await shell("stat /_hosts/light/_skills/build/SKILL.md")).structuredContent.mode, "0444");
+  assert.deepEqual((await shell("ls /_hosts/light/_skills")).structuredContent.entries.map(e => e.name), ["build", "ssmcp"]);
+  assert.equal((await shell("read /_hosts/light/_skills/build/SKILL.md")).structuredContent.text, "use cargo");
+  assert.equal((await shell("read /_hosts/phone/_skills/build/SKILL.md")).isError, true);
+  for (const command of ['write {"path":"/AGENTS.md","text":"none"}', "exec /_skills/build/SKILL.md",
+    "create /_users/me/AGENTS.md", "edit /_hosts/light/SKILLS.md", "exec /_hosts/phone/_skills/ssmcp/SKILL.md"]) {
+    assert.equal((await shell(command)).isError, true);
+  }
+  assert.deepEqual(calls, []);
+  const manual = await shell("read /_hosts/light/_skills/ssmcp/SKILL.md");
+  assert.equal(manual.structuredContent.path, "/_hosts/light/_skills/ssmcp/SKILL.md");
+  assert.equal(manual.structuredContent.text, "manual");
+  assert.deepEqual(calls, [["light", 'read {"path":"/SKILLS.md"}']]);
+  await shell("chroot /_hosts/light/bin");
+  await shell("read /_hosts/light/AGENTS.md");
+  assert.deepEqual(calls.at(-1), ["light", "read /AGENTS.md"]);
+  await shell("chroot /bin");
+  await shell("read /_users/me/AGENTS.md");
+  assert.deepEqual(calls.at(-1), ["light", "read /_users/me/AGENTS.md"]);
+});
+
+test("malformed guide settings do not prevent authorized mounted operations", async t => {
+  const { calls, devices, open, shell } = await setup(t, { SSMCP_DEVICE_AGENTS_JSON: "invalid" });
+  devices.push({ name: "light", session: "a" });
+  await open();
+  assert.match((await shell("read /AGENTS.md")).structuredContent.text, /settings are invalid/);
+  await shell("ls /_hosts/light/bin");
+  assert.deepEqual(calls, [["light", "ls /bin"]]);
 });

@@ -3,6 +3,8 @@ import { bearer, deny, json, matches, namePattern, now, readLimited, secretPatte
 import { Devices, discovery, publisherPurpose } from "./device.js";
 import { allowMcp, ClientOAuth, denyMcp, metadata, oauthPrefix } from "./client-oauth.js";
 import { Exchange, requestBytes, retryable } from "./http-tunnel.js";
+import { contextPath } from "./context.js";
+import { admin, adminPath, relayInfo } from "./admin.js";
 import { site } from "./site.js";
 import { Root } from "./root.js";
 import receiver from "../.wrangler/receiver/ssmcpd.wasm";
@@ -43,11 +45,12 @@ export default {
     }
     if (!ready) return new Response("Configure the Worker secrets first.\n", { status: 503 });
 
+    if (path === "/oauth/relay/v1" && request.method === "GET") return relayInfo(url);
     const page = site(request, url, env.SSMCP_USER);
     if (page) return page;
     if (path.startsWith("/.well-known/") && request.method === "GET") return metadata(url) ?? discovery(url, env.SSMCP_USER);
     const relay = env.RELAY.getByName("instance");
-    if (OAUTH.has(path) || path.startsWith(oauthPrefix + "/")) return relay.fetch(request);
+    if (path === adminPath || path === contextPath || OAUTH.has(path) || path.startsWith(oauthPrefix + "/")) return relay.fetch(request);
     if (path === "/tunnel/" + env.SSMCP_USER) {
       if (request.headers.has("Origin") || url.search) return deny();
       return relay.fetch(request);
@@ -73,13 +76,16 @@ export class Relay extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     // Cloudflare handles native WebSocket ping/pong. Idle channels survive hibernation.
-    this.root = new Root(ctx.storage.sql, receiver);
+    this.root = new Root(ctx.storage.sql, receiver, env);
     this.devices = new Devices(ctx.storage.sql, env);
     this.clientOAuth = new ClientOAuth(ctx.storage.sql, env, this.devices);
   }
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === adminPath || url.pathname === contextPath) {
+      return admin(request, url, this.devices, async () => this.publisherSockets(await this.publisherEpoch(), false), this.root.guides);
+    }
     if (OAUTH.has(url.pathname)) return this.devices.handle(request, url);
     if (url.pathname.startsWith(oauthPrefix + "/")) return this.clientOAuth.handle(request, url);
     if (url.pathname.startsWith("/tunnel/")) return this.upgrade(request);
@@ -96,7 +102,7 @@ export class Relay extends DurableObject {
             headers: { "content-type": "application/json", "mcp-protocol-version": "2025-11-25" } });
           const body = rpc ? new TextEncoder().encode(JSON.stringify(rpc)) : new Uint8Array();
           return this.exchange(socket, internal, "/_/fs", body, id);
-        });
+        }, this.devices.publisher.audience(url));
       }
       return await this.forward(request, url);
     } finally {
@@ -134,13 +140,13 @@ export class Relay extends DurableObject {
     return new Response(null, { status: 101, webSocket: client, headers: requested ? { "x-ssmcp-publisher": name } : {} });
   }
 
-  publisherSockets(epoch) {
+  publisherSockets(epoch, prune = true) {
     const peers = [];
     for (const ws of this.ctx.getWebSockets()) {
       if (ws.readyState !== WebSocket.OPEN) continue;
       const peer = ws.deserializeAttachment();
       if (peer?.epoch !== epoch || (!peer.busy && peer.exp <= now())) {
-        ws.close(1008);
+        if (prune) ws.close(1008);
       } else {
         peers.push({ ws, ...peer });
       }

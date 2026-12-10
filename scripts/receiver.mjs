@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { revision as rev } from "../src/receiver-revision.js";
 
-const rev = "ddef8d9144e543e45991747e9c9150886d8fedcc";
 const dir = ".wrangler/receiver";
 mkdirSync(dir, { recursive: true });
 for (const path of ["src/shell_program.rs", "src/tunnel/server/hosts/routing.rs"]) {

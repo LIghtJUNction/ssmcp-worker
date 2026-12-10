@@ -99,6 +99,9 @@ input, button {
   border: 1px solid var(--muted);
   border-radius: .15rem;
 }
+textarea { box-sizing: border-box; width: 100%; padding: .8rem; resize: vertical;
+  font: .94rem/1.55 var(--mono); color: var(--ink); background: var(--page); border: 1px solid var(--line); }
+input[name=skill] { width: 16ch; text-transform: none; letter-spacing: normal; font-size: 1rem; }
 input { font-size: 1.12rem; letter-spacing: .08em; width: 11ch; box-sizing: content-box; min-height: 1.9rem; text-transform: uppercase; }
 button { font: inherit; cursor: pointer; }
 #github-device { display: inline-flex; align-items: center; min-height: 2.75rem; padding: .2rem 1rem;
@@ -114,6 +117,7 @@ button[value=deny] { border-color: transparent; }
 strong { font-size: 1.6rem; letter-spacing: .05em; }
 dl { display: grid; gap: .5rem 1.5rem; grid-template-columns: auto 1fr; }
 dt { color: var(--muted); }
+.devices { grid-template-columns: minmax(0, 1fr) auto; overflow-wrap: anywhere; }
 dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
 `;
 
@@ -208,6 +212,7 @@ export function page(title, body, status = 200, setCookie, redirect = "") {
       <a href="/guide">使用指南</a>
       <a href="https://github.com/LIghtJUNction/ssmcp-worker">GitHub</a>
       <a href="/oauth/verify">设备授权</a>
+      <a href="/account/admin">管理</a>
     </nav>
   </header>
   <main>${title ? "<h1>" + escape(title) + "</h1>" : ""}${body}</main>

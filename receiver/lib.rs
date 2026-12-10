@@ -62,7 +62,10 @@ impl Call {
                 return Ok(json!({"command": self.command}));
             }
             if let Some(program) = Program::parse(&self.command)?
-                && program.needs_relay()
+                && (program.needs_relay()
+                    || ["AGENTS.md", "SKILLS.md", "/_users", "/_skills"]
+                        .iter()
+                        .any(|path| self.command.contains(path)))
             {
                 if program.changes_directory() {
                     return Err("use absolute paths in a multi-device list");

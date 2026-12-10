@@ -4,6 +4,24 @@
 
 这个版本面向单个管理员和一组互信的发布设备。一个 `/mcp` 入口就能列出和切换设备，个人中继不接入 Meter 计费。所有持有同一个 MCP Token 的客户端共享这些设备的权限。请从小范围、只读的文件或目录开始。
 
+## 云端规则与技能
+
+从 `/account/admin` 登录管理后台。只有 `GITHUB_OWNER_ID` 指定的 GitHub 账号可以进入。管理会话有效期为 10 分钟，发布端凭据和普通 MCP 令牌都不能用于编辑。后台显示在线设备与正在使用的连接通道。进入 `/account/context` 可维护规则和技能。
+
+| 层级 | 必读文件 | 可选技能示例 |
+| --- | --- | --- |
+| 服务器 | `/AGENTS.md` | `/_skills/demo/SKILL.md` |
+| 当前用户 | `/_users/me/AGENTS.md` | `/_users/me/_skills/demo/SKILL.md` |
+| 设备 | `/_hosts/light/AGENTS.md` | `/_hosts/light/_skills/demo/SKILL.md` |
+
+先读服务器和当前用户的规则，从 `ls /_hosts` 选择设备后再读设备规则。需要时用 `ls` 查看各层的 `_skills`，按完整路径读取单项技能。旧路径 `/SKILLS.md` 仍可读。设备内置手册位于其 `_skills/ssmcp/SKILL.md`。规则与技能不会扩大挂载权限。
+
+编辑内容保存在 Durable Object 的 SQLite 内，按站点、GitHub 所有者、OAuth 应用和连接名隔离。本实例只有一个用户层，所有已授权 MCP 客户端都能读取它。不要写入密钥。单份内容最多 64 KiB，最多保留 128 份自定义内容。保存后下次读取即可生效，版本冲突会返回 409 并显示草稿。清除自定义内容后回到默认值，没有默认值的技能会从目录移除。
+
+如需为新实例预设内容，可选用文本绑定 `SSMCP_AGENTS_TEXT`、`SSMCP_USER_AGENTS_TEXT`、`SSMCP_DEVICE_AGENTS_JSON` 和 `SSMCP_SKILLS_JSON`。设备配置是设备名到正文的映射，技能配置分别使用 `server`、`user` 和 `devices`。已保存的网页配置优先。
+
+客户端可读 `GET /oauth/relay/v1` 获取计费模式、管理路径、上下文路径、支持的功能以及构建接收端所用的 Rust 提交。该实例固定为免费模式。
+
 ## 1. 部署 Worker
 
 准备 Cloudflare 账号、已在该账号启用的域名、Node.js 22.13 或更新版本、Rust 1.100 和 rustup、Git、OpenSSL 和 curl。在发布设备上安装原版 [SSMCP 0.20.1](https://github.com/LIghtJUNction/ssmcp/releases/tag/v0.20.1)。命令示例使用 POSIX shell。
