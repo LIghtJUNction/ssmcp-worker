@@ -4,8 +4,9 @@
   "main": "src/worker.js",
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
-  "workers_dev": true,
+  "workers_dev": false,
   "preview_urls": false,
+  "routes": [{ "pattern": "ssmcp.lightjunction.net.eu.org", "custom_domain": true }],
   "vars": { "SSMCP_USER": "owner" },
   "durable_objects": {
     "bindings": [{ "name": "RELAY", "class_name": "Relay" }]

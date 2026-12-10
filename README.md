@@ -6,7 +6,7 @@
 
 ## 1. 部署 Worker
 
-准备 Cloudflare 账号、Node.js 22 或更新版本、Git、OpenSSL 和 curl。在发布设备上安装原版 [SSMCP 0.20.1](https://github.com/LIghtJUNction/ssmcp/releases/tag/v0.20.1)。命令示例使用 POSIX shell。
+准备 Cloudflare 账号、已在该账号启用的域名、Node.js 22 或更新版本、Git、OpenSSL 和 curl。在发布设备上安装原版 [SSMCP 0.20.1](https://github.com/LIghtJUNction/ssmcp/releases/tag/v0.20.1)。命令示例使用 POSIX shell。
 
 ```sh
 git clone https://github.com/LIghtJUNction/ssmcp-worker.git
@@ -17,7 +17,7 @@ npx wrangler login
 npx wrangler whoami
 ```
 
-浏览器无法把 OAuth 回调送回运行 Wrangler 的机器时，用 `npx wrangler login --device`，按终端给出的链接和设备码授权。账号有多个工作区时，使用 `CLOUDFLARE_ACCOUNT_ID` 指定要部署的账号。每个账号下同名 Worker 只有一个。需要第二套实例时，先修改 `wrangler.jsonc` 的 `name`，并为它生成一套独立密钥。默认发布用户名是 `owner`，对应配置中的 `SSMCP_USER`。
+浏览器无法把 OAuth 回调送回运行 Wrangler 的机器时，用 `npx wrangler login --device`，按终端给出的链接和设备码授权。账号有多个工作区时，使用 `CLOUDFLARE_ACCOUNT_ID` 指定要部署的账号。将 `wrangler.jsonc` 中 `routes[0].pattern` 改成你自己的完整子域名，例如 `ssmcp.example.com`。需要第二套实例时，同时修改 `name` 并为它生成一套独立密钥。默认发布用户名是 `owner`，对应配置中的 `SSMCP_USER`。
 
 ```sh
 secrets="${XDG_CONFIG_HOME:-$HOME/.config}/ssmcp-worker/secrets.env"
@@ -25,10 +25,10 @@ secrets="${XDG_CONFIG_HOME:-$HOME/.config}/ssmcp-worker/secrets.env"
 npm run deploy -- --secrets-file "$secrets"
 ```
 
-首次部署如果提示注册 `workers.dev` 子域名，在 Cloudflare 的 Workers & Pages 页面完成注册再执行部署。Wrangler 输出的 HTTPS 地址形如 `https://ssmcp-worker.<你的子域名>.workers.dev`。下文用 `worker` 指这个地址。
+Wrangler 会绑定配置中的自定义域名，Cloudflare 为它配置 DNS 和 HTTPS 证书。下文用 `worker` 指部署输出的 HTTPS 地址。
 
 ```sh
-worker='https://ssmcp-worker.YOUR-SUBDOMAIN.workers.dev'
+worker='https://ssmcp.example.com'
 curl -fsS "$worker/healthz"
 curl -s -o /dev/null -w '%{http_code}\n' "$worker/mcp"
 ```
@@ -51,12 +51,12 @@ printf '%s\n' 'hello from SSMCP' > hello.txt
 [mounts]
 "/hello.txt" = { source = "hello.txt", mode = "0400" }
 
-[hosts."owner@ssmcp-worker.YOUR-SUBDOMAIN.workers.dev"]
+[hosts."owner@ssmcp.example.com"]
 publisher_name = "laptop"
 ```
 
 ```sh
-ssmcp -F publisher.toml --device-code owner@ssmcp-worker.YOUR-SUBDOMAIN.workers.dev
+ssmcp -F publisher.toml --device-code owner@ssmcp.example.com
 ```
 
 第一次连接会询问是否信任 TLS 公钥。验证域名和公钥指纹后再确认。Cloudflare 换用不同的公钥时，SSMCP 会暂停连接，重新核验后用 `ssmcp trust` 更新记录。
@@ -64,7 +64,7 @@ ssmcp -F publisher.toml --device-code owner@ssmcp-worker.YOUR-SUBDOMAIN.workers.
 当发布端显示设备码，在部署机器的新终端执行以下命令。确认设备码来自你正在配置的设备。该码只使用一次，10 分钟后过期。
 
 ```sh
-worker='https://ssmcp-worker.YOUR-SUBDOMAIN.workers.dev'
+worker='https://ssmcp.example.com'
 ./scripts/approve.sh "$worker" AAAAAA-BBBBBB
 ```
 
@@ -90,7 +90,7 @@ SSMCP_MCP_TOKEN="$(sed -n 's/^SSMCP_MCP_TOKEN=//p' "$secrets")" \
 - 更新代码时运行 `git pull --ff-only && npm ci && npm test && npm run deploy -- --secrets-file "$secrets"`。查看最近上线的版本用 `npx wrangler deployments list`。
 - `401` 检查 MCP Token 和目标 Worker。 `403` 检查 HTTP Origin。 `503` 检查发布进程、设备名、Cloudflare Secret 和可用通道。刚重连时可重试查询或重新建立 MCP 会话。工具执行由客户端决定是否重试。
 - 轮换 MCP Token 后更新所有 MCP 客户端。轮换签名密钥会使已签发的设备授权及 MCP 会话失效，重新批准设备并连接。
-- 需要自定义域名时，在 Cloudflare Worker 的 **Settings → Domains & Routes** 添加 Custom Domain，然后在客户端配置中使用新域名并重新登录。
+- 更换域名时修改 `routes[0].pattern` 后重新部署。发布端在客户端配置中使用新域名并重新走一次设备码授权，MCP 客户端也要更新 URL。
 - Worker 版支持设备码、一个管理员、具名设备、Streamable HTTP 和普通 SSMCP 挂载。完整接收端中的 Meter、公开分享、多租户、跨设备传输任务、Network Fabric 和聚合设备目录由上游接收端提供。
 - 单个 MCP 请求体上限 1 MiB。中继等待发布端响应头 30 秒，收到响应后持续空闲 60 秒会关闭流。长时间无输出的调用需要由上游服务提供流式心跳。
 - `npm test` 验证 HTTP 隧道解析。使用 `node scripts/smoke.mjs HTTPS_ORIGIN SECRETS_FILE SHA256:TLS公钥指纹 [SSMCP_USER]` 做端到端测试。脚本会临时启动一个只挂载测试文件的发布端，验证授权分离、一次性设备码、MCP 会话、真实文件读取及原版客户端，结束后清理。
