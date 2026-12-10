@@ -37,7 +37,7 @@ async function issue(env, client) {
 }
 
 async function githubJson(url, options) {
-  const response = await fetch(url, { ...options, redirect: "error", signal: AbortSignal.timeout(8000) });
+  const response = await fetch(url, { ...options, redirect: "manual", signal: AbortSignal.timeout(8000) });
   if (!response.ok) throw new Error("GitHub OAuth returned HTTP " + response.status);
   return response.json();
 }
@@ -80,7 +80,8 @@ export class Devices {
           !/^[a-zA-Z0-9-]{1,64}$/.test(ticket.user_code ?? "") ||
           !Number.isInteger(ticket.interval) || ticket.interval < 1 || ticket.interval > 60 ||
           !Number.isInteger(ticket.expires_in) || ticket.expires_in < 1) {
-        return error("temporarily_unavailable", 502);
+        const reason = /^[a-z_]+$/.test(ticket.error ?? "") ? ticket.error : "invalid_device_ticket";
+        return json({ error: "temporarily_unavailable", error_description: reason }, 502);
       }
       const device = nonce(32);
       const issued = now();
@@ -91,8 +92,9 @@ export class Devices {
       if (!created.length) return error("invalid_request");
       return json({ device_code: device, user_code: ticket.user_code, verification_uri: url.origin + "/oauth/verify",
         expires_in: expiresIn, interval: ticket.interval });
-    } catch {
-      return error("temporarily_unavailable", 502);
+    } catch (failure) {
+      const reason = /^GitHub OAuth returned HTTP [0-9]{3}$/.test(failure.message) ? failure.message : "github_device_request_failed";
+      return json({ error: "temporarily_unavailable", error_description: reason }, 502);
     } finally {
       this.creating--;
     }
