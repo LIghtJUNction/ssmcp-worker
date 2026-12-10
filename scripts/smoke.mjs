@@ -94,7 +94,7 @@ try {
     await initial.text();
     await sleep(250);
   }
-  assert.equal(initial.status, 200, log);
+  if (initial.status !== 200) throw new Error("Initialize HTTP " + initial.status + ": " + (await initial.text()).slice(0, 1000) + "\n" + log);
   const initialized = await payload(initial);
   assert.ok(initialized.result, JSON.stringify(initialized));
   headers["Mcp-Session-Id"] = initial.headers.get("mcp-session-id");
