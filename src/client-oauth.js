@@ -1,3 +1,4 @@
+import { escape as esc, githubCode, page as renderPage } from "./site.js";
 import { json, nonce, now, readLimited, sign, verify } from "./auth.js";
 
 export const oauthPrefix = "/client-oauth";
@@ -52,19 +53,9 @@ export async function allowMcp(env, url, token) {
   return !!grant && grant.exp > now() && grant.resource === url.origin + url.pathname && grant.scope === scope;
 }
 
-function esc(value) {
-  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
-}
-
 function page(form, browser, status = 200) {
-  return new Response('<!doctype html><meta charset="utf-8"><title>SSMCP consent</title><h1>Connect ChatGPT to SSMCP</h1>' + form, {
-    status, headers: {
-      "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
-      "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY",
-      "Content-Security-Policy": "default-src 'none'; form-action 'self' https://chatgpt.com/connector_platform_oauth_redirect; base-uri 'none'; frame-ancestors 'none'",
-      ...(browser ? { "Set-Cookie": cookie + "=" + browser + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600" } : {}),
-    },
-  });
+  const setCookie = browser ? cookie + "=" + browser + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600" : null;
+  return renderPage("连接 ChatGPT", form, status, setCookie, chatgptRedirect);
 }
 
 function button(phase, ticket, label) {
@@ -117,12 +108,12 @@ export class ClientOAuth {
     const browser = new RegExp("(?:^|;\\s*)" + cookie + "=([\\w-]{43})(?:;|$)").exec(request.headers.get("Cookie") ?? "")?.[1];
     const ticket = form.get("ticket");
     const flow = await this.verify(path === "/start" ? "consent" : "device", ticket);
-    if (!flow || !browser || flow.browser !== browser || flow.exp <= now() || flow.issuer !== url.origin) return page("Authorization expired. Reopen it from ChatGPT.", null, 400);
+    if (!flow || !browser || flow.browser !== browser || flow.exp <= now() || flow.issuer !== url.origin) return page("<p>授权已过期，请从 ChatGPT 重新发起连接。</p>", null, 400);
     if (path === "/start") {
-      if (!this.use(flow.browser, flow.exp)) return page("This authorization was already started. Reopen it from ChatGPT.", null, 400);
+      if (!this.use(flow.browser, flow.exp)) return page("<p>已经发起过这次授权，请从 ChatGPT 重新连接。</p>", null, 400);
       const result = await this.devices.start(flow.browser, url, now());
       const started = await result.json();
-      if (!result.ok) return page("Could not start GitHub approval. Reopen authorization from ChatGPT.", null, result.status);
+      if (!result.ok) return page("<p>暂时无法连接 GitHub，请从 ChatGPT 重新发起授权。</p>", null, result.status);
       const next = await this.sign("device", { ...flow, device: started.device_code, userCode: started.user_code });
       return this.approvalPage(started.user_code, next);
     }
@@ -130,7 +121,7 @@ export class ClientOAuth {
     const result = await approved.json();
     if (!result.approved) {
       if (["authorization_pending", "slow_down"].includes(result.error)) return this.approvalPage(flow.userCode, ticket);
-      return page("GitHub did not approve the configured owner. Reopen authorization from ChatGPT.", null, 403);
+      return page("<p>管理员身份验证未通过，请从 ChatGPT 重新发起授权。</p>", null, 403);
     }
     const code = await this.sign("code", {
       id: nonce(), client: flow.client, challenge: flow.challenge, resource: flow.resource, exp: now() + 90,
@@ -144,8 +135,7 @@ export class ClientOAuth {
   }
 
   approvalPage(userCode, ticket) {
-    return page('<p>Enter <strong>' + esc(userCode) + '</strong> at <a href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">GitHub</a>, then return here.</p>' +
-      button("finish", ticket, "I approved on GitHub"), null);
+    return page(githubCode(userCode) + button("finish", ticket, "已完成 GitHub 验证"), null);
   }
 
   async authorize(url) {
@@ -162,8 +152,8 @@ export class ClientOAuth {
         (p.has("scope") && p.get("scope") !== scope)) return error("invalid_request");
     const browser = nonce(32);
     const signed = await this.sign("consent", { browser, state, resource, challenge, client, issuer: url.origin, exp: now() + 600 });
-    return page("<p>This grants ChatGPT access to the tools mounted at <code>" + esc(new URL(resource).pathname) +
-      "</code>. Tools may modify resources if your publisher allows it.</p>" + button("start", signed, "Continue with GitHub"), browser);
+    return page("<p>授权后，ChatGPT 可以调用 <code>" + esc(new URL(resource).pathname) +
+      "</code> 下挂载的工具。若设备允许写入，工具也可以修改资源。</p>" + button("start", signed, "验证 GitHub 账号"), browser);
   }
 
   async token(url, form) {

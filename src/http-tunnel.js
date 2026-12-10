@@ -23,6 +23,20 @@ export function requestBytes(request, path, body, session) {
   return [head, body];
 }
 
+// Only the built-in filesystem has known read and session semantics.
+// Never replay a script, pipeline, modification, or unknown MCP call.
+export function retryable(method, path, body) {
+  if (path !== "/" && path !== "/_/fs") return false;
+  if (method === "DELETE") return true;
+  if (method !== "POST" || body.length > 4096) return false;
+  let rpc;
+  try { rpc = JSON.parse(new TextDecoder().decode(body)); } catch { return false; }
+  if (["initialize", "tools/list", "ping", "notifications/initialized"].includes(rpc?.method)) return true;
+  const args = rpc?.params?.arguments;
+  return rpc?.method === "tools/call" && rpc.params?.name === "shell" && typeof args?.command === "string" &&
+    Object.keys(args).length === 1 && /^(?:help|pwd|(?:ls|stat)(?: +\/[a-zA-Z0-9_.$!~/-]*)?)$/.test(args.command);
+}
+
 export class Exchange {
   constructor(socket, request, ended) {
     this.socket = socket;

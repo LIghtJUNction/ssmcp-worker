@@ -2,15 +2,16 @@
 
 在 Cloudflare Workers 上自部署一个私有 [SSMCP](https://github.com/LIghtJUNction/ssmcp) 接收端。原版 `ssmcp` 发布端通过 WSS 连入，MCP 客户端通过 HTTPS 读写你主动挂载的资源。Worker 和一个 SQLite Durable Object 负责中继及设备授权，实际文件和工具留在发布设备。接收端无需 VPS 或 Meter。发布设备使用本中继签发的设备码。只有通过指定 GitHub 账号验证的管理员才能批准发布。
 
-这个版本面向单个管理员和一组互信的发布设备。所有持有同一个 MCP Token 的客户端共享这些设备的权限。请从小范围、只读的文件或目录开始。
+这个版本面向单个管理员和一组互信的发布设备。一个 `/mcp` 入口就能列出和切换设备，个人中继不接入 Meter 计费。所有持有同一个 MCP Token 的客户端共享这些设备的权限。请从小范围、只读的文件或目录开始。
 
 ## 1. 部署 Worker
 
-准备 Cloudflare 账号、已在该账号启用的域名、Node.js 22.13 或更新版本、Git、OpenSSL 和 curl。在发布设备上安装原版 [SSMCP 0.20.1](https://github.com/LIghtJUNction/ssmcp/releases/tag/v0.20.1)。命令示例使用 POSIX shell。
+准备 Cloudflare 账号、已在该账号启用的域名、Node.js 22.13 或更新版本、Rust 1.100 和 rustup、Git、OpenSSL 和 curl。在发布设备上安装原版 [SSMCP 0.20.1](https://github.com/LIghtJUNction/ssmcp/releases/tag/v0.20.1)。命令示例使用 POSIX shell。
 
 ```sh
 git clone https://github.com/LIghtJUNction/ssmcp-worker.git
 cd ssmcp-worker
+rustup target add wasm32-unknown-unknown
 npm ci
 npm test
 npx wrangler login
@@ -18,6 +19,8 @@ npx wrangler whoami
 ```
 
 浏览器无法把 OAuth 回调送回运行 Wrangler 的机器时，用 `npx wrangler login --device`，按终端给出的链接和设备码授权。账号有多个工作区时，使用 `CLOUDFLARE_ACCOUNT_ID` 指定要部署的账号。将 `wrangler.jsonc` 中 `routes[0].pattern` 改成你自己的完整子域名，例如 `ssmcp.example.com`。需要第二套实例时，同时修改 `name` 并为它生成一套独立密钥。默认发布地址的用户名是 `owner`，对应配置中的 `SSMCP_USER`。真正允许批准发布设备的账号由 GitHub 用户 ID 指定。
+
+构建脚本将 [ssmcpd 的设备路由](https://github.com/LIghtJUNction/ssmcp/blob/ddef8d9144e543e45991747e9c9150886d8fedcc/src/tunnel/server/hosts/routing.rs)和同一版本的 shell 解析器编译成 WebAssembly。优先读取相邻的 `../ssmcp` 仓库中对应的提交，缺失时从 GitHub 获取这两个源文件。Worker 负责 HTTPS、设备登录、会话与 WebSocket 通道。
 
 在 [GitHub OAuth Apps](https://github.com/settings/applications/new) 注册应用。Homepage 和 Callback URL 可填你的 Worker HTTPS 地址，勾选 **Enable Device Flow**。复制 Client ID，再用已登录的 GitHub CLI 执行 `gh api user --jq .id` 取得你的数字账号 ID。WSS 发布授权只接受该 ID。
 
@@ -77,33 +80,43 @@ ssmcp -F publisher.toml --device-code owner@ssmcp.example.com
 
 ### ChatGPT
 
-将 Streamable HTTP URL 设为 `$worker/mcp/_hosts/laptop`（将 `laptop` 换成已上线的发布端名称），选择 OAuth 和 Dynamic Client Registration。授权页面会显示授权的资源路径；点击继续后，用部署时指定的 GitHub 账号完成设备码批准，再返回页面点确认。不需要把静态 MCP Token 复制到 ChatGPT。
+打开中继首页，复制 `$worker/mcp` 作为 Streamable HTTP URL，选择 OAuth 和 Dynamic Client Registration。授权页面会显示授权的资源路径；点击继续后，用部署时指定的 GitHub 账号完成设备码批准，再返回页面点确认。不需要把静态 MCP Token 复制到 ChatGPT。
 
 Worker 为 MCP 客户端提供独立的 OAuth issuer，使用授权码、S256 PKCE、新版 ChatGPT 固定回调和资源绑定。令牌仅对授权时指定的 MCP URL 有效，不能用来注册或连接发布设备。MCP 客户端授权独立于发布设备确认。若切换发布端地址，先保留原连接并验证新端点。
 
+在同一个会话中调用 `shell`。第一条列出在线设备，后两条按设备名访问。设备名以实际目录为准。
+
+```sh
+ls /_hosts
+ls /_hosts/laptop
+ls /_hosts/phone
+```
+
+设备离线时，指向它的命令会报错。原有的 `/mcp/_hosts/laptop` 地址仍限于该设备。要从原地址切换到聚合入口，请为 `/mcp` 单独完成 OAuth 授权。
+
 ### 其他支持静态 Bearer 的 MCP 客户端
 
-使用 Streamable HTTP，URL 为 `$worker/mcp/_hosts/laptop`，请求头为 `Authorization: Bearer <SSMCP_MCP_TOKEN>`。在 MCP 客户端的凭据设置中填入密钥文件里的 `SSMCP_MCP_TOKEN`。
+使用 Streamable HTTP，URL 为 `$worker/mcp`，请求头为 `Authorization: Bearer <SSMCP_MCP_TOKEN>`。在 MCP 客户端的凭据设置中填入密钥文件里的 `SSMCP_MCP_TOKEN`。
 
 也可以在部署机器使用 SSMCP 命令验证文件。这里从密钥文件读取值，避免把 Token 写进命令历史。
 
 ```sh
 secrets="${XDG_CONFIG_HOME:-$HOME/.config}/ssmcp-worker/secrets.env"
 SSMCP_MCP_TOKEN="$(sed -n 's/^SSMCP_MCP_TOKEN=//p' "$secrets")" \
-  ssmcp shell --remote "$worker/mcp/_hosts/laptop" \
-    --token-env SSMCP_MCP_TOKEN 'read /hello.txt'
+  ssmcp shell --remote "$worker/mcp" \
+    --token-env SSMCP_MCP_TOKEN 'read /_hosts/laptop/hello.txt'
 ```
 
-预期输出包含 `hello from SSMCP`。`/mcp` 默认选择名为 `default` 的发布端，或名称按字典序排第一的在线发布端。多设备使用具名 URL，避免选错设备。每个 MCP 会话绑定到建立它的 URL 和发布进程，发布进程重新启动后客户端应重新初始化。
+预期输出包含 `hello from SSMCP`。未指定设备的命令使用会话建立时的默认设备，优先选 `default`，其次按设备名字典序选择。访问多台设备时请显式使用 `/_hosts/设备名`。
 
 ## 更新和排查
 
 - 更新代码时运行 `git pull --ff-only && npm ci && npm test && npm run deploy -- --secrets-file "$secrets"`。查看最近上线的版本用 `npx wrangler deployments list`。
-- `401` 检查 MCP Token 和目标 Worker。 `403` 检查 HTTP Origin。 `503` 检查发布进程、设备名、Cloudflare Secret 和可用通道。刚重连时可重试查询或重新建立 MCP 会话。工具执行由客户端决定是否重试。
+- `401` 检查 MCP Token 和目标 Worker。 `403` 检查 HTTP Origin。 `503` 检查发布进程、设备名、Cloudflare Secret 和可用通道。刚重连时可重试查询或重新建立 MCP 会话。内置文件系统在收到响应前断线时，可在同一发布进程上重试一次会话握手、关闭或简单的目录查询。执行、写入和管道操作不会自动重发。
 - 轮换 MCP Token 后更新所有 MCP 客户端。轮换签名密钥会使已签发的设备授权及 MCP 会话失效，重新批准设备并连接。
 - 更换域名时修改 `routes[0].pattern` 后重新部署。发布端在客户端配置中使用新域名并重新确认设备码，MCP 客户端也要更新 URL。
-- Worker 版支持站内设备码授权和 GitHub 管理员验证、单一账号、具名设备、Streamable HTTP 和普通 SSMCP 挂载。完整接收端中的 Meter、公开分享、多租户、跨设备传输任务、Network Fabric 和聚合设备目录由上游接收端提供。
+- Worker 版支持站内设备码授权和 GitHub 管理员验证、单一账号、聚合设备目录、具名设备、Streamable HTTP 和普通 SSMCP 挂载。完整接收端中的 Meter、公开分享、多租户、跨设备传输任务和 Network Fabric 由上游接收端提供。
 - 单个 MCP 请求体上限 1 MiB。中继等待发布端响应头 30 秒，收到响应后持续空闲 60 秒会关闭流。长时间无输出的调用需要由上游服务提供流式心跳。
-- `npm test` 验证站内设备码、管理员身份、MCP 客户端授权和 HTTP 隧道解析。使用 `node scripts/smoke.mjs HTTPS_ORIGIN SECRETS_FILE SHA256:TLS公钥指纹 [SSMCP_USER]` 做端到端测试。脚本会临时启动一个只挂载测试文件的发布端，等待你在中继页面批准临时发布端，再验证 MCP 会话、真实文件读取及原版客户端，结束后清理。
+- `npm test` 验证站内设备码、管理员身份、MCP 客户端授权、设备切换、网页和 HTTP 隧道解析。使用 `node scripts/smoke.mjs HTTPS_ORIGIN SECRETS_FILE SHA256:TLS公钥指纹 [SSMCP_USER]` 做端到端测试。脚本会临时启动一个只挂载测试文件的发布端，等待你在中继页面批准临时发布端，再验证 MCP 会话、真实文件读取及原版客户端，结束后清理。
 
 [MIT License](LICENSE)

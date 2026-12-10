@@ -1,10 +1,10 @@
+import { deviceForm, escape, githubCode, page } from "./site.js";
 import { json, nonce, now, readLimited, sign, verify } from "./auth.js";
 
 const ttl = 600;
 const sessionTtl = 900;
 const ownerCookie = "__Host-ssmcp-owner";
 const failure = (error, status = 400) => json({ error }, status);
-const escape = (text) => text.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const cookie = (name, value, seconds) => name + "=" + value + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=" + seconds;
 const readCookie = (request, name) => (request.headers.get("Cookie") || "").split(/;\s*/)
   .find(entry => entry.startsWith(name + "="))?.slice(name.length + 1);
@@ -15,41 +15,14 @@ function userCode() {
   return code.slice(0, 4) + "-" + code.slice(4);
 }
 
-function page(title, body, status = 200, setCookie) {
-  return new Response(`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title} · SSMCP</title>
-<style>
-:root{color-scheme:light dark;--ink:#191c20;--bg:#fafbfc;--sub:#59636e;--accent:#006c59;--soft:#eef1f4}
-@media(prefers-color-scheme:dark){:root{--ink:#f0f2f4;--bg:#0c0e11;--sub:#a3acb6;--accent:#6adfc3;--soft:#191d23}}
-body{margin:8vh auto;padding:0 1.4rem;max-width:27rem;font:16px/1.65 system-ui,sans-serif;color:var(--ink);background:var(--bg);overflow-wrap:anywhere}
-header{font:700 1.1rem monospace;letter-spacing:.07em}header::before{content:">_ ";color:var(--accent)}
-h1{font-size:1.55rem;margin:2.75rem 0 1rem}p,dt{font-size:.92rem;color:var(--sub)}
-strong,input:not([type=hidden]){font:600 1.65rem monospace;letter-spacing:.05em;user-select:all}
-dt{margin-top:.75rem}dd{margin:0;font:1rem/1.65 monospace}
-button,a,input:not([type=hidden]){box-sizing:border-box;display:block;width:100%;border:0;border-radius:.65rem;
-padding:.8rem;margin:.8rem 0;cursor:pointer;text-align:center;text-decoration:none;background:var(--soft);color:var(--ink)}
-button,a{font:550 1rem system-ui}button:first-of-type{background:var(--accent);color:var(--bg)}
-</style><header>SSMCP</header><main><h1>${title}</h1>${body}</main></html>`, {
-    status, headers: {
-      "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
-      "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY", "X-Robots-Tag": "noindex, nofollow",
-      "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
-      ...(setCookie ? { "Set-Cookie": setCookie } : {}),
-    },
-  });
-}
-
 const form = (code, ticket, actions) => `<form action="/oauth/verify" method="post">
 <input type="hidden" name="user_code" value="${code}"><input type="hidden" name="ticket" value="${ticket}">
 ${actions.map(([value, label]) => `<button name="action" value="${value}">${label}</button>`).join("")}</form>`;
-const expired = () => page("请求已失效", "<p>请返回设备，重新打开最新的登录链接。</p>", 400);
+const expired = () => page("请求已失效", `<p>请打开设备上最新的登录链接，或<a href="/oauth/verify">重新输入设备码</a>。</p>`, 400);
 const denied = () => page("未通过管理员验证", "<p>请使用此中继指定的 GitHub 账号重新验证。</p>", 403);
 
 function githubPage(code, ticket, pending, localCode) {
-  return page("验证管理员身份", `<p>这是 GitHub 验证码，仅用于登录。请在新标签页输入此码，完成后回到本页。</p>
-<strong>${escape(code)}</strong>
-<a href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">打开 GitHub</a>
+  return page("验证管理员身份", `${githubCode(code)}
 ${pending ? "<p>还未收到 GitHub 的确认，请稍后再试。</p>" : ""}
 ${form(localCode, ticket, [["finish", "已完成 GitHub 验证"]])}
 <p>验证通过后，还需在此核对 SSMCP 设备码并确认授权。</p>`);
@@ -129,16 +102,14 @@ ${form(row.code, ticket, [["approve", "允许发布"], ["deny", "拒绝"]])}`, 2
 
     if (request.method === "GET") {
       const input = url.searchParams.get("user_code");
-      if (!input) return page("输入 SSMCP 设备码", `<form action="/oauth/verify" method="get">
-<label>请填写发布设备上显示的短码<input name="user_code" placeholder="XXXX-XXXX" maxlength="9" autocomplete="off" required></label>
-<button>继续</button></form>`);
+      if (!input) return page("连接新设备", deviceForm);
       const code = input.trim().toUpperCase().replace(/^([A-Z2-9]{4})([A-Z2-9]{4})$/, "$1-$2");
       const row = find(code);
       if (!row) return expired();
       if (signedIn) return review(row, ownerToken);
       const browser = nonce(32);
       const ticket = await sign(key, csrf(browser), { phase: "login", id: row.id, code, exp: row.expires, login: nonce() });
-      return page("登录 SSMCP", `<p>本站设备码</p><strong>${row.code}</strong>
+      return page("登录 SSMCP", `<p>SSMCP 设备码</p><strong>${row.code}</strong>
 <p>先用 GitHub 验证管理员身份，再回到本站确认设备。GitHub 会使用另一组验证码。登录后 15 分钟内可继续确认其他设备。</p>
 ${form(row.code, ticket, [["login", "验证 GitHub 账号"]])}`, 200, cookie("__Host-ssmcp-login-" + row.code, browser, ttl));
     }

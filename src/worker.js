@@ -2,7 +2,10 @@ import { DurableObject } from "cloudflare:workers";
 import { bearer, deny, json, matches, namePattern, now, readLimited, secretPattern, sign, verify } from "./auth.js";
 import { Devices, discovery, publisherPurpose } from "./device.js";
 import { allowMcp, ClientOAuth, denyMcp, metadata, oauthPrefix } from "./client-oauth.js";
-import { Exchange, requestBytes } from "./http-tunnel.js";
+import { Exchange, requestBytes, retryable } from "./http-tunnel.js";
+import { site } from "./site.js";
+import { Root } from "./root.js";
+import receiver from "../.wrangler/receiver/ssmcpd.wasm";
 
 const SESSION = "mcp-session-id";
 const MAX_SOCKETS = 128;
@@ -40,6 +43,8 @@ export default {
     }
     if (!ready) return new Response("Configure the Worker secrets first.\n", { status: 503 });
 
+    const page = site(request, url, env.SSMCP_USER);
+    if (page) return page;
     if (path.startsWith("/.well-known/") && request.method === "GET") return metadata(url) ?? discovery(url, env.SSMCP_USER);
     const relay = env.RELAY.getByName("instance");
     if (OAUTH.has(path) || path.startsWith(oauthPrefix + "/")) return relay.fetch(request);
@@ -68,6 +73,7 @@ export class Relay extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     // Cloudflare handles native WebSocket ping/pong. Idle channels survive hibernation.
+    this.root = new Root(ctx.storage.sql, receiver);
     this.devices = new Devices(ctx.storage.sql, env);
     this.clientOAuth = new ClientOAuth(ctx.storage.sql, env, this.devices);
   }
@@ -80,6 +86,18 @@ export class Relay extends DurableObject {
     if (this.pending + this.exchanges.size >= MAX_REQUESTS) return new Response(null, { status: 503 });
     this.pending++;
     try {
+      if (url.pathname === "/mcp" || url.pathname === "/mcp/") {
+        const epoch = await this.publisherEpoch();
+        const peers = () => this.publisherSockets(epoch);
+        return await this.root.handle(request, epoch, peers, async (peer, rpc, id, method) => {
+          const socket = await this.available(epoch, peer.name, peer.session);
+          if (!socket) return new Response(null, { status: 503 });
+          const internal = new Request(request.url, { signal: request.signal, method,
+            headers: { "content-type": "application/json", "mcp-protocol-version": "2025-11-25" } });
+          const body = rpc ? new TextEncoder().encode(JSON.stringify(rpc)) : new Uint8Array();
+          return this.exchange(socket, internal, "/_/fs", body, id);
+        });
+      }
       return await this.forward(request, url);
     } finally {
       this.pending--;
@@ -144,28 +162,61 @@ export class Relay extends DurableObject {
     const peers = this.publisherSockets(await this.publisherEpoch());
     const name = session?.name ?? route.name ?? (peers.some((peer) => peer.name === "default") ?
       "default" : peers.map((peer) => peer.name).sort()[0]);
-    const socket = peers.find((peer) => peer.name === name && !peer.busy && (!session || session.tunnel === peer.session));
+    const socket = await this.available(await this.publisherEpoch(), name, session?.tunnel);
     if (!socket) {
       const missingSession = session && peers.some((peer) => peer.name === name && peer.session !== session.tunnel);
       return new Response(missingSession ? null : "No idle SSMCP publisher channel.\n",
         { status: missingSession ? 404 : 503, headers: { "Cache-Control": "no-store" } });
     }
 
-    const chunks = requestBytes(request, route.path + url.search, body, session?.upstream);
-    socket.ws.serializeAttachment({ name, session: socket.session, epoch: socket.epoch, exp: socket.exp, busy: true });
-    const exchange = new Exchange(socket.ws, request, () => this.exchanges.delete(socket.ws));
-    this.exchanges.set(socket.ws, exchange);
-    const response = await exchange.send(chunks);
+    const response = await this.exchange(socket, request, route.path + url.search, body, session?.upstream);
     const headers = new Headers(response.headers);
     const upstream = headers.get(SESSION);
     if (upstream) {
       if (upstream.length > 1024) {
-        exchange.fail(502, "invalid publisher session");
+        await response.body?.cancel();
         return new Response(null, { status: 502 });
       }
       headers.set(SESSION, await sign(key, "mcp-session", { name, tunnel: socket.session, path: url.pathname, upstream }));
     }
     return new Response(response.body, { status: response.status, headers });
+  }
+
+  // A publisher replenishes one-shot sockets asynchronously. Reserve before
+  // yielding so two calls cannot select the same socket.
+  async available(epoch, name, session) {
+    const end = Date.now() + 5000;
+    do {
+      const peers = this.publisherSockets(epoch);
+      const peer = peers.find(p => p.name === name && !p.busy && (!session || p.session === session));
+      if (peer) {
+        peer.ws.serializeAttachment({ name, session: peer.session, epoch, exp: peer.exp, busy: true });
+        return peer;
+      }
+      if (!session || peers.some(p => p.name === name && p.session !== session)) break;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    } while (Date.now() < end);
+  }
+
+  async exchange(peer, request, path, body, session) {
+    const chunks = requestBytes(request, path, body, session);
+    const send = async ({ ws }) => {
+      const exchange = new Exchange(ws, request, () => this.exchanges.delete(ws));
+      this.exchanges.set(ws, exchange);
+      const reply = await exchange.send(chunks);
+      return { response: new Response(reply.body, reply), disconnected: !exchange.headersReceived && reply.status === 502 };
+    };
+    const { response, disconnected } = await send(peer);
+    if (disconnected && !request.signal.aborted && retryable(request.method, path, body)) {
+      const next = await this.available(peer.epoch, peer.name, peer.session);
+      if (next) {
+        const retry = (await send(next)).response;
+        // A lost close acknowledgement may mean the same session is already gone.
+        if (request.method === "DELETE" && session && retry.status === 404) return new Response(null, { status: 204 });
+        return retry;
+      }
+    }
+    return response;
   }
 
   webSocketMessage(ws, message) {

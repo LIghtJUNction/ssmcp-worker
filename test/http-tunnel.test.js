@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { Exchange, requestBytes } from "../src/http-tunnel.js";
+import { Exchange, requestBytes, retryable } from "../src/http-tunnel.js";
 
 const encode = (text) => new TextEncoder().encode(text);
 const frame = (text) => encode(text).buffer;
@@ -51,4 +51,20 @@ test("a truncated upstream response errors the consumer stream", async () => {
   const body = new Response(reply.body).text();
   exchange.receive(frame(""));
   await assert.rejects(body, /invalid publisher response/);
+});
+
+test("session messages and simple filesystem queries can retry on a disconnected channel", () => {
+  const query = (command, extra = {}, path = "/") => retryable("POST", path, encode(JSON.stringify({
+    method: "tools/call", params: { name: "shell", arguments: { command, ...extra } },
+  })));
+  assert.ok(retryable("DELETE", "/", new Uint8Array()));
+  assert.ok(!retryable("DELETE", "/app", new Uint8Array()));
+  assert.ok(retryable("POST", "/_/fs", encode('{"method":"initialize"}')));
+  assert.ok(query("ls /"));
+  assert.ok(query("stat /SKILLS.md", {}, "/_/fs"));
+  for (const command of ["ls /; exec /bin/sh", "ls / && ls /bin", "write /file", "exec /bash", "cd /"]) {
+    assert.equal(query(command), false);
+  }
+  assert.equal(query("ls /", { interpreter: "/bin/sh" }), false);
+  assert.equal(query("ls /", {}, "/app"), false);
 });

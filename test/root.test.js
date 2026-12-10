@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { Root } from "../src/root.js";
+
+const wasm = new WebAssembly.Module(readFileSync(new URL("../.wrangler/receiver/ssmcpd.wasm", import.meta.url)));
+
+async function setup(t) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const sql = { exec(q,...args) {
+    const rows = db.prepare(q).all(...args);
+    return { toArray: () => rows, one: () => rows[0] };
+  }};
+  const devices = [];
+  const calls = [];
+  const send = async (peer, rpc, id, method) => {
+    if (method === "DELETE") return new Response(null);
+    if (rpc.method === "initialize") return Response.json({ id: 1, result: { protocolVersion: "2025-11-25" } },
+      { headers: { "mcp-session-id": "channel-" + peer.name } });
+    assert.equal(id, "channel-" + peer.name);
+    if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
+    calls.push([peer.name, rpc.params.arguments.command]);
+    const data = { path: "/", entries: [{ path: "/bin" }], device: peer.name };
+    if (rpc.params.arguments.command.startsWith("cd ")) data.context = "a".repeat(32);
+    return Response.json({ id: rpc.id, result: { content: [{ type: "text", text: peer.name }], structuredContent: data } });
+  };
+  const root = new Root(sql, wasm);
+  const headers = { "content-type": "application/json" };
+  const request = (method, params, id, epoch = "A") => root.handle(new Request("https://relay.test/mcp", {
+    method: method ? "POST" : "DELETE", headers,
+    body: method ? JSON.stringify({ jsonrpc: "2.0", id, method, params }) : undefined,
+  }), epoch, () => devices, send);
+  const open = async () => {
+    delete headers["mcp-session-id"];
+    const init = await request("initialize", { protocolVersion: "2025-11-25" }, 1);
+    headers["mcp-session-id"] = init.headers.get("mcp-session-id");
+    assert.equal((await request("notifications/initialized")).status, 202);
+    const tools = await (await request("tools/list", {}, 9)).json();
+    assert.deepEqual(tools.result.tools.map(t => t.name), ["shell"]);
+  };
+  const shell = async (command, extra = {}) => (await (await request("tools/call",
+    { name: "shell", arguments: { command, ...extra } }, 2)).json()).result;
+  return { devices, calls, request, open, shell };
+}
+
+test("single MCP session follows live device membership, deduplicates channels and preserves paths", async t => {
+  const { devices, calls, request, open, shell } = await setup(t);
+  await open();
+  assert.deepEqual((await shell("ls /_hosts")).structuredContent.entries, []);
+  devices.push({ name: "phone", session: "p" }, { name: "light", session: "l" }, { name: "light", session: "l" });
+  assert.deepEqual((await shell("ls /_hosts/")).structuredContent.entries.map(e => e.name), ["light","phone"]);
+  assert.equal((await shell("ls /_hosts/light")).structuredContent.entries[0].path, "/_hosts/light/bin");
+  assert.equal((await shell('ls {"path":"/_hosts/phone"}')).structuredContent.path, "/_hosts/phone");
+  const ctx = (await shell("cd /_hosts/phone/bin")).structuredContent.context;
+  assert.equal(ctx, "phone:" + "a".repeat(32));
+  await shell("resume " + ctx + " ls");
+  assert.deepEqual(calls.at(-1), ["phone", "resume " + "a".repeat(32) + " ls"]);
+  devices.shift();
+  assert.equal((await shell("ls /_hosts/phone")).isError, true);
+  assert.equal(calls.length, 4);
+  assert.equal((await request("ping", {}, 5, "B")).status, 404);
+  assert.equal((await request(null)).status, 200);
+  assert.equal((await request("ping", {}, 5)).status, 404);
+});
+
+test("ssmcpd parser handles lists, interpreters and context changes on the selected device", async t => {
+  const { devices, calls, open, shell } = await setup(t);
+  devices.push({ name: "phone", session: "p" }, { name: "light", session: "l" });
+  await open();
+  assert.equal((await shell("ls /")).structuredContent.entries.at(-1).path, "/_hosts");
+  await shell("ls /_hosts/light && stat /_hosts/phone/bin");
+  assert.deepEqual(calls.slice(-2), [["light","ls /"],["phone","stat /bin"]]);
+  const script = "echo 'hello; world' | cat\n";
+  await shell(script, { interpreter: "/_hosts/phone/bin/sh" });
+  assert.equal(calls.at(-1)[0], "phone");
+  assert.deepEqual(JSON.parse(calls.at(-1)[1].slice(5)), { path:"/bin/sh", args:{ args:["-c",script] } });
+  await shell("chroot /bin");
+  await shell("ls /_hosts/phone");
+  assert.deepEqual(calls.at(-1), ["light","ls /_hosts/phone"]);
+});
