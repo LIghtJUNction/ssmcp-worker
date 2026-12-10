@@ -15,7 +15,7 @@
     "http-parser-js": "0.5.10"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   },
   "license": "MIT"
 }

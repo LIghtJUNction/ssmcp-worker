@@ -1,13 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import { bearer, deny, json, matches, namePattern, now, readLimited, secretPattern, sign, verify } from "./auth.js";
-import { Devices, discovery } from "./device.js";
+import { Devices, discovery, publisherPurpose } from "./device.js";
 import { Exchange, requestBytes } from "./http-tunnel.js";
 
 const SESSION = "mcp-session-id";
 const MAX_SOCKETS = 128;
 const MAX_REQUESTS = 24;
 const MAX_BODY = 1024 * 1024;
-const OAUTH = new Set(["/oauth/register", "/oauth/device", "/oauth/token", "/oauth/approve"]);
+const OAUTH = new Set(["/oauth/register", "/oauth/device", "/oauth/token"]);
 
 function routeMcp(path) {
   const parts = path.replace(/\/$/, "").split("/").slice(2);
@@ -23,8 +23,10 @@ function routeMcp(path) {
 }
 
 function configured(env) {
-  const secrets = [env.SSMCP_ADMIN_TOKEN, env.SSMCP_MCP_TOKEN, env.SSMCP_SIGNING_KEY];
-  return namePattern.test(env.SSMCP_USER ?? "") && secrets.every((secret) => secretPattern.test(secret ?? "")) && new Set(secrets).size === 3;
+  const secrets = [env.SSMCP_MCP_TOKEN, env.SSMCP_SIGNING_KEY];
+  return namePattern.test(env.SSMCP_USER ?? "") && /^[A-Za-z0-9]{12,64}$/.test(env.GITHUB_CLIENT_ID ?? "") &&
+    /^[1-9][0-9]{0,15}$/.test(env.GITHUB_OWNER_ID ?? "") &&
+    secrets.every((secret) => secretPattern.test(secret ?? "")) && new Set(secrets).size === 2;
 }
 
 export default {
@@ -39,8 +41,7 @@ export default {
 
     if (path.startsWith("/.well-known/") && request.method === "GET") return discovery(url, env.SSMCP_USER);
     if (path === "/oauth/verify" && request.method === "GET") {
-      return new Response("Give the device code shown by ssmcp to the instance operator for approval.\n",
-        { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" } });
+      return new Response(null, { status: 302, headers: { Location: "https://github.com/login/device", "Cache-Control": "no-store" } });
     }
     const relay = env.RELAY.getByName("instance");
     if (OAUTH.has(path)) return relay.fetch(request);
@@ -85,12 +86,12 @@ export class Relay extends DurableObject {
   }
 
   publisherEpoch() {
-    this.epoch ??= sign(this.env.SSMCP_SIGNING_KEY, "relay-epoch", this.env.SSMCP_USER);
+    this.epoch ??= sign(this.env.SSMCP_SIGNING_KEY, "relay-epoch", [this.env.SSMCP_USER, this.env.GITHUB_OWNER_ID]);
     return this.epoch;
   }
 
   async upgrade(request) {
-    const permit = await verify(this.env.SSMCP_SIGNING_KEY, "publisher", bearer(request));
+    const permit = await verify(this.env.SSMCP_SIGNING_KEY, publisherPurpose(this.env), bearer(request));
     if (!permit || permit.exp <= now()) return deny();
     if (request.method !== "GET" || request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response(null, { status: 426, headers: { Upgrade: "websocket" } });

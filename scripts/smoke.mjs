@@ -5,7 +5,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 
 const [, , endpoint, secretsFile, fingerprint, user = "owner"] = process.argv;
 if (!endpoint || !secretsFile || !fingerprint) {
@@ -16,9 +15,7 @@ assert.equal(url.protocol, "https:");
 assert.equal(url.href, url.origin + "/");
 const secrets = Object.fromEntries(readFileSync(secretsFile, "utf8").trim().split("\n").map((line) => line.split("=")));
 const secret = secrets.SSMCP_MCP_TOKEN;
-const admin = secrets.SSMCP_ADMIN_TOKEN;
 assert.match(secret, /^[a-f0-9]{64}$/);
-assert.match(admin, /^[a-f0-9]{64}$/);
 const mcp = { Authorization: "Bearer " + secret };
 const origin = url.origin;
 const port = url.port || "443";
@@ -49,8 +46,10 @@ try {
   assert.equal((await request("/healthz")).status, 200);
   assert.equal((await request("/mcp")).status, 401);
   assert.equal((await request("/tunnel/" + user)).status, 401);
-  assert.equal((await request("/mcp", { headers: { Authorization: "Bearer " + admin } })).status, 401);
-  assert.equal((await request("/oauth/approve", { method: "POST", headers: mcp })).status, 401);
+  assert.equal((await request("/oauth/approve", { method: "POST", headers: mcp })).status, 404);
+  const verification = await request("/oauth/verify", { redirect: "manual" });
+  assert.equal(verification.status, 302);
+  assert.equal(verification.headers.get("location"), "https://github.com/login/device");
   assert.equal((await request("/mcp", { headers: { ...mcp, Origin: "https://other.invalid" } })).status, 403);
   assert.equal((await request(qualified, { headers: mcp })).status, 503);
   assert.equal((await request(qualified + "/%5f/meta", { headers: mcp })).status, 404);
@@ -62,23 +61,12 @@ try {
   for (const stream of [publisher.stdout, publisher.stderr]) stream.on("data", (chunk) => { log += chunk; });
   let code;
   for (let i = 0; i < 80; i++) {
-    code = /Device code: ([A-F0-9]{6}-[A-F0-9]{6})/.exec(log)?.[1];
+    code = /Device code: ([a-zA-Z0-9-]{1,64})/.exec(log)?.[1];
     if (code || publisher.exitCode !== null) break;
     await sleep(250);
   }
   assert.ok(code, "SSMCP device login did not return a code: " + log);
-  const approval = execFileSync(fileURLToPath(new URL("./approve.sh", import.meta.url)),
-    [origin, code, secretsFile], {
-      env: { ...env, SSMCP_CA_FILE: ca || "" }, encoding: "utf8", timeout: 20_000,
-    });
-  assert.deepEqual(JSON.parse(approval), { approved: true });
-  const repeated = await request("/oauth/approve", {
-    method: "POST",
-    headers: { Authorization: "Bearer " + admin },
-    body: new URLSearchParams({ user_code: code }),
-  });
-  assert.equal(repeated.status, 404);
-  console.log("PASS native device-code approval and one-time use");
+  console.log("Open https://github.com/login/device and approve the test device with code " + code);
 
   const headers = { ...mcp, "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
   const rpc = (method, params, id) => request(qualified, {
@@ -93,11 +81,12 @@ try {
     return JSON.parse(data);
   }
   let initial;
-  for (let i = 0; i < 40; i++) {
+  const deadline = Date.now() + 600_000;
+  while (Date.now() < deadline) {
     initial = await rpc("initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "smoke", version: "1" } }, 1);
     if (initial.status !== 503 || publisher.exitCode !== null) break;
     await initial.text();
-    await sleep(250);
+    await sleep(1000);
   }
   if (initial.status !== 200) throw new Error("Initialize HTTP " + initial.status + ": " + (await initial.text()).slice(0, 1000) + "\n" + log);
   const initialized = await payload(initial);
