@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 
 const [, , endpoint, secretsFile, fingerprint, user = "owner"] = process.argv;
 if (!endpoint || !secretsFile || !fingerprint) {
@@ -66,13 +67,17 @@ try {
     await sleep(250);
   }
   assert.ok(code, "SSMCP device login did not return a code: " + log);
-  const approve = () => request("/oauth/approve", {
+  const approval = execFileSync(fileURLToPath(new URL("./approve.sh", import.meta.url)),
+    [origin, code, secretsFile], {
+      env: { ...env, SSMCP_CA_FILE: ca || "" }, encoding: "utf8", timeout: 20_000,
+    });
+  assert.deepEqual(JSON.parse(approval), { approved: true });
+  const repeated = await request("/oauth/approve", {
     method: "POST",
     headers: { Authorization: "Bearer " + admin },
     body: new URLSearchParams({ user_code: code }),
   });
-  assert.equal((await approve()).status, 200);
-  assert.equal((await approve()).status, 404);
+  assert.equal(repeated.status, 404);
   console.log("PASS native device-code approval and one-time use");
 
   const headers = { ...mcp, "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
