@@ -1,3 +1,4 @@
+import { Publisher } from "./publisher.js";
 import { json, nonce, now, readLimited, sign, verify } from "./auth.js";
 
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
@@ -62,6 +63,7 @@ export class Devices {
   constructor(sql, env) {
     this.sql = sql;
     this.env = env;
+    this.publisher = new Publisher(sql, env, this);
     sql.exec(`CREATE TABLE IF NOT EXISTS github_devices (
       device TEXT PRIMARY KEY, upstream TEXT, client TEXT UNIQUE,
       expires INTEGER, next_poll INTEGER, interval INTEGER
@@ -100,7 +102,7 @@ export class Devices {
     }
   }
 
-  async poll(device, client, time, onOwner = () => issue(this.env, client)) {
+  async poll(device, client, time, onOwner) {
     if (!/^[\w-]{43}$/.test(device ?? "")) return error("invalid_grant");
     const row = this.sql.exec("SELECT upstream, next_poll, interval FROM github_devices WHERE device=? AND client=? AND expires>?",
       device, client, time).toArray()[0];
@@ -137,6 +139,7 @@ export class Devices {
   }
 
   async handle(request, url) {
+    if (url.pathname === "/oauth/verify") return this.publisher.verify(request, url);
     if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
     const data = await readLimited(request, 4096);
     if (!data) return error("invalid_request", 413);
@@ -153,7 +156,7 @@ export class Devices {
     if (url.pathname === "/oauth/device") {
       const registered = await verify(key, "registration", client);
       if (!registered || registered.exp <= time || form.get("scope") !== "publish") return error("invalid_client");
-      return this.start(client, url, time);
+      return this.publisher.create(client, url, form.get("device_name") || "SSMCP Publisher");
     }
     if (form.get("grant_type") === "refresh_token") {
       const previous = await verify(key, refreshPurpose(this.env), form.get("refresh_token"));
@@ -163,6 +166,6 @@ export class Devices {
     if (form.get("grant_type") !== DEVICE_GRANT) return error("unsupported_grant_type");
     const registered = await verify(key, "registration", client);
     if (!registered) return error("invalid_client");
-    return this.poll(form.get("device_code"), client, time);
+    return this.publisher.poll(client, form.get("device_code"), url, () => issue(this.env, client));
   }
 }

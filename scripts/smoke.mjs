@@ -48,8 +48,8 @@ try {
   assert.equal((await request("/tunnel/" + user)).status, 401);
   assert.equal((await request("/oauth/approve", { method: "POST", headers: mcp })).status, 404);
   const verification = await request("/oauth/verify", { redirect: "manual" });
-  assert.equal(verification.status, 302);
-  assert.equal(verification.headers.get("location"), "https://github.com/login/device");
+  assert.equal(verification.status, 200);
+  assert.match(await verification.text(), /name="user_code"/);
   assert.equal((await request("/mcp", { headers: { ...mcp, Origin: "https://other.invalid" } })).status, 403);
   assert.equal((await request(qualified, { headers: mcp })).status, 503);
   assert.equal((await request(qualified + "/%5f/meta", { headers: mcp })).status, 404);
@@ -66,7 +66,7 @@ try {
     await sleep(250);
   }
   assert.ok(code, "SSMCP device login did not return a code: " + log);
-  console.log("Open https://github.com/login/device and approve the test device with code " + code);
+  console.log("Open " + origin + "/oauth/verify?user_code=" + code + " and approve " + publisherName);
 
   const headers = { ...mcp, "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
   const rpc = (method, params, id) => request(qualified, {

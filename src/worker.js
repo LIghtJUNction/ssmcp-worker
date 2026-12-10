@@ -8,7 +8,7 @@ const SESSION = "mcp-session-id";
 const MAX_SOCKETS = 128;
 const MAX_REQUESTS = 24;
 const MAX_BODY = 1024 * 1024;
-const OAUTH = new Set(["/oauth/register", "/oauth/device", "/oauth/token"]);
+const OAUTH = new Set(["/oauth/register", "/oauth/device", "/oauth/token", "/oauth/verify"]);
 
 function routeMcp(path) {
   const parts = path.replace(/\/$/, "").split("/").slice(2);
@@ -41,9 +41,6 @@ export default {
     if (!ready) return new Response("Configure the Worker secrets first.\n", { status: 503 });
 
     if (path.startsWith("/.well-known/") && request.method === "GET") return metadata(url) ?? discovery(url, env.SSMCP_USER);
-    if (path === "/oauth/verify" && request.method === "GET") {
-      return new Response(null, { status: 302, headers: { Location: "https://github.com/login/device", "Cache-Control": "no-store" } });
-    }
     const relay = env.RELAY.getByName("instance");
     if (OAUTH.has(path) || path.startsWith(oauthPrefix + "/")) return relay.fetch(request);
     if (path === "/tunnel/" + env.SSMCP_USER) {

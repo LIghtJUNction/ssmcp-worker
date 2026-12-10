@@ -9,7 +9,7 @@ const origin = "https://ssmcp.example.com";
 const resource = origin + "/tunnel/owner";
 const env = { SSMCP_SIGNING_KEY: "b".repeat(64), SSMCP_USER: "owner", GITHUB_OWNER_ID: "42", GITHUB_CLIENT_ID: "public-client-id" };
 
-test("GitHub OAuth permits only the configured user and consumes the device code once", async (t) => {
+test("Worker verifies the owner separately, binds each decision to its device and consumes grants once", async (t) => {
   const database = new DatabaseSync(":memory:");
   t.after(() => database.close());
   const sql = { exec(statement, ...params) {
@@ -43,25 +43,88 @@ test("GitHub OAuth permits only the configured user and consumes the device code
     const url = new URL(path, origin);
     return devices.handle(new Request(url, { method: "POST", body: new URLSearchParams(data) }), url);
   };
-  async function pair() {
+  const get = (path, Cookie = "") => {
+    const url = new URL(path, origin);
+    return devices.handle(new Request(url, { headers: { Cookie } }), url);
+  };
+  const submit = (action, page, Cookie = page.cookie, Origin = origin) => {
+    const url = new URL("/oauth/verify", origin);
+    return devices.handle(new Request(url, { method: "POST", headers: { Origin, Cookie },
+      body: new URLSearchParams({ action, ticket: page.ticket, user_code: page.code }) }), url);
+  };
+  const pageOf = async (response, previous = "") => {
+    const html = await response.text();
+    assert.equal(response.status, 200, html);
+    assert.match(response.headers.get("Cache-Control"), /no-store/);
+    assert.match(response.headers.get("Content-Security-Policy"), /frame-ancestors 'none'/);
+    const set = response.headers.get("Set-Cookie");
+    if (set) assert.match(set, /Path=\/; Secure; HttpOnly; SameSite=Lax/);
+    assert.doesNotMatch(html, /github-test-token|a{40}/);
+    return { html, cookie: set?.split(";")[0] ?? previous, ticket: html.match(/name="ticket" value="([^"]+)"/)[1],
+      code: html.match(/name="user_code" value="([^"]+)"/)[1] };
+  };
+  async function pair(name = "my-phone") {
     const { client_id } = await (await post("/oauth/register", {})).json();
-    const start = await (await post("/oauth/device", { client_id, resource, scope: "publish" })).json();
+    const start = await (await post("/oauth/device", { client_id, resource, scope: "publish", device_name: name })).json();
     assert.equal(start.verification_uri, origin + "/oauth/verify");
+    assert.equal(start.verification_uri_complete, origin + "/oauth/verify?user_code=" + start.user_code);
+    assert.match(start.user_code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
     assert.equal(start.expires_in, 600);
-    assert.notEqual(start.device_code, "a".repeat(40));
-    return { client_id, resource, device_code: start.device_code, grant_type: grant };
+    return { token: { client_id, resource, device_code: start.device_code, grant_type: grant }, url: start.verification_uri_complete };
   }
-
-  const denied = await pair();
+  const poll = async token => {
+    doSql.exec("UPDATE publisher_requests SET next_poll=0");
+    return (await post("/oauth/token", token)).json();
+  };
+  const first = await pair("<laptop>");
+  const second = await pair();
+  const denied = second.token;
+  const approved = first.token;
+  assert.equal(globalThis.fetch.mock.callCount(), 0);
   assert.equal((await (await post("/oauth/token", denied)).json()).error, "slow_down");
-  doSql.exec("UPDATE github_devices SET next_poll=0");
-  assert.equal((await (await post("/oauth/token", denied)).json()).error, "access_denied");
-  assert.equal((await (await post("/oauth/token", denied)).json()).error, "expired_token");
-
+  assert.equal((await poll(denied)).error, "authorization_pending");
+  assert.match(await (await get("/oauth/verify")).text(), /name="user_code"/);
+  async function login() {
+    const start = await pageOf(await get(first.url));
+    assert.ok(!start.html.includes(approved.device_code));
+    assert.doesNotMatch(start.html, /laptop/);
+    assert.equal((await submit("login", start, "", origin)).status, 403);
+    assert.equal((await submit("login", start, start.cookie, "https://other.example")).status, 403);
+    const ticket = await pageOf(await submit("login", start), start.cookie);
+    assert.match(ticket.html, /ABCD-EFGH/);
+    assert.equal((await submit("login", start)).status, 429);
+    assert.equal((await submit("finish", ticket)).status, 200);
+    doSql.exec("UPDATE github_devices SET next_poll=0");
+    return submit("finish", ticket);
+  }
+  assert.equal((await login()).status, 403);
   githubId = 42;
-  const approved = await pair();
-  doSql.exec("UPDATE github_devices SET next_poll=0");
-  const tokens = await (await post("/oauth/token", approved)).json();
+  const review = await pageOf(await login());
+  assert.match(review.cookie, /^__Host-ssmcp-owner=/);
+  assert.match(review.html, /&lt;laptop&gt;/);
+  assert.match(review.html, /owner/);
+  assert.match(review.html, /ssmcp.example.com/);
+  assert.equal((await poll(approved)).error, "authorization_pending");
+  const calls = globalThis.fetch.mock.callCount();
+  const other = await pageOf(await get(second.url, review.cookie), review.cookie);
+  assert.match(other.html, /my-phone/);
+  assert.equal(globalThis.fetch.mock.callCount(), calls);
+  assert.equal((await submit("approve", review, "")).status, 403);
+  assert.equal((await submit("approve", review, review.cookie, "https://other.example")).status, 403);
+  assert.equal((await submit("approve", { ...review, code: other.code })).status, 400);
+  assert.equal((await submit("deny", other)).status, 200);
+  assert.equal((await submit("approve", other)).status, 400);
+  assert.equal((await poll(denied)).error, "access_denied");
+  assert.equal((await poll(denied)).error, "expired_token");
+  assert.equal((await submit("approve", review)).status, 200);
+  assert.equal((await submit("approve", review)).status, 400);
+  assert.equal((await poll({ ...approved, client_id: denied.client_id })).error, "expired_token");
+  const tokens = await poll(approved);
+  const late = await pair();
+  const stale = await pageOf(await get(late.url, review.cookie), review.cookie);
+  doSql.exec("UPDATE publisher_requests SET expires=0");
+  assert.equal((await submit("approve", stale)).status, 400);
+  assert.equal((await poll(late.token)).error, "expired_token");
   assert.equal((await verify(env.SSMCP_SIGNING_KEY, publisherPurpose(env), tokens.access_token)).client, approved.client_id);
   assert.equal(await verify(env.SSMCP_SIGNING_KEY, "publisher", tokens.access_token), null);
   assert.equal((await (await post("/oauth/token", approved)).json()).error, "expired_token");
