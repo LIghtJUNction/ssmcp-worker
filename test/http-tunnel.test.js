@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { Exchange, requestBytes } from "../src/http-tunnel.js";
+
+const encode = (text) => new TextEncoder().encode(text);
+const frame = (text) => encode(text).buffer;
+
+test("only MCP headers cross the tunnel; transport headers are rebuilt", () => {
+  const request = new Request("https://worker.example/mcp", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer private", Cookie: "secret=value", Origin: "https://worker.example",
+      Host: "worker.example", "Content-Type": "application/json", "Mcp-Session-Id": "external",
+    },
+  });
+  const [head] = requestBytes(request, "/folder?foo=bar", encode("{}"), "upstream");
+  const text = new TextDecoder().decode(head);
+  assert.match(text, /^POST \/folder\?foo=bar HTTP\/1\.1\r\n/);
+  assert.match(text, /\r\ncontent-length: 2\r\n/);
+  assert.match(text, /\r\nhost: ssmcp\.internal\r\n/);
+  assert.match(text, /\r\norigin: http:\/\/ssmcp\.internal\r\n/);
+  assert.match(text, /\r\nmcp-session-id: upstream\r\n/);
+  assert.doesNotMatch(text, /private|cookie|secret|external|worker\.example/i);
+});
+
+test("fragmented chunked replies stream and upstream cookies are dropped", async () => {
+  const sent = [];
+  const closes = [];
+  const socket = { send: (part) => sent.push(part), close: (code) => closes.push(code) };
+  const exchange = new Exchange(socket, new Request("https://worker.example/mcp"), () => {});
+  const response = exchange.send([encode("request")]);
+  assert.equal(sent[0], "ssmcp-connect-v1");
+  assert.equal(sent.at(-1).byteLength, 0);
+  exchange.receive(frame("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: private\r\nTransfer-Encoding: chu"));
+  exchange.receive(frame("nked\r\n\r\n3\r\nabc\r\n"));
+  const reply = await response;
+  assert.equal(reply.status, 200);
+  assert.equal(reply.headers.get("set-cookie"), null);
+  const body = new Response(reply.body).text();
+  exchange.receive(frame("2\r\nde\r\n0\r\n\r\n"));
+  assert.equal(await body, "abcde");
+  assert.deepEqual(closes, [1000]);
+});
+
+test("a truncated upstream response errors the consumer stream", async () => {
+  const socket = { send: () => {}, close: () => {} };
+  const exchange = new Exchange(socket, new Request("https://worker.example/mcp"), () => {});
+  const response = exchange.send([]);
+  exchange.receive(frame("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab"));
+  const reply = await response;
+  const body = new Response(reply.body).text();
+  exchange.receive(frame(""));
+  await assert.rejects(body, /invalid publisher response/);
+});

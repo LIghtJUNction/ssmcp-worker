@@ -1,0 +1,110 @@
+import { Buffer } from "node:buffer";
+import { HTTPParser } from "http-parser-js";
+
+export const FRAME_SIZE = 16 * 1024;
+const REQUEST_HEADERS = ["accept", "content-type", "last-event-id", "mcp-protocol-version", "mcp-session-id"];
+const RESPONSE_HEADERS = new Set(["allow", "content-encoding", "content-type", "mcp-protocol-version", "mcp-session-id", "retry-after"]);
+const encoder = new TextEncoder();
+
+export function requestBytes(request, path, body, session) {
+  const headers = new Headers();
+  for (const name of REQUEST_HEADERS) {
+    const value = request.headers.get(name);
+    if (value !== null) headers.set(name, value);
+  }
+  headers.delete("mcp-session-id");
+  if (session) headers.set("mcp-session-id", session);
+  if (request.headers.has("Origin")) headers.set("Origin", "http://ssmcp.internal");
+  headers.set("Host", "ssmcp.internal");
+  headers.set("Connection", "close");
+  headers.set("Content-Length", String(body.byteLength));
+  const head = encoder.encode(request.method + " " + path + " HTTP/1.1\r\n" +
+    Array.from(headers, ([name, value]) => name + ": " + value + "\r\n").join("") + "\r\n");
+  return [head, body];
+}
+
+export class Exchange {
+  constructor(socket, request, ended) {
+    this.socket = socket;
+    this.ended = ended;
+    this.request = request;
+    this.response = Promise.withResolvers();
+    this.parser = new HTTPParser(HTTPParser.RESPONSE);
+    this.parser.maxHeaderSize = 32 * 1024;
+    this.parser[HTTPParser.kOnHeadersComplete] = ({ statusCode, headers }) => {
+      if (statusCode < 200 || statusCode > 599 || this.headersReceived) throw new Error("invalid upstream status");
+      this.headersReceived = true;
+      const output = new Headers({
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "sandbox",
+        "X-Content-Type-Options": "nosniff",
+      });
+      for (let i = 0; i < headers.length; i += 2) {
+        if (RESPONSE_HEADERS.has(headers[i].toLowerCase())) output.append(headers[i], headers[i + 1]);
+      }
+      const noBody = [204, 205, 304].includes(statusCode);
+      if (noBody) this.response.resolve({ status: statusCode, headers: output, body: null });
+      else {
+        const stream = new ReadableStream({
+          start: (controller) => { this.controller = controller; },
+          cancel: () => this.end(),
+        }, new ByteLengthQueuingStrategy({ highWaterMark: 1024 * 1024 }));
+        this.response.resolve({ status: statusCode, headers: output, body: stream });
+      }
+      return noBody;
+    };
+    this.parser[HTTPParser.kOnBody] = (chunk) => {
+      if (this.done) return;
+      if (this.controller.desiredSize < chunk.byteLength) throw new Error("upstream response exceeded queue limit");
+      this.controller.enqueue(Uint8Array.from(chunk));
+    };
+    this.parser[HTTPParser.kOnMessageComplete] = () => this.end();
+    this.abort = () => this.fail(502, "client disconnected");
+    this.timer = setTimeout(() => this.fail(504, "publisher response timed out"), 30_000);
+    request.signal.addEventListener("abort", this.abort, { once: true });
+  }
+
+  send(chunks) {
+    try {
+      this.socket.send("ssmcp-connect-v1");
+      for (const chunk of chunks) {
+        for (let i = 0; i < chunk.length; i += FRAME_SIZE) this.socket.send(chunk.subarray(i, i + FRAME_SIZE));
+      }
+      this.socket.send(new Uint8Array());
+    } catch {
+      this.fail(502, "publisher disconnected");
+    }
+    return this.response.promise;
+  }
+
+  receive(message) {
+    if (this.done) return;
+    try {
+      if (typeof message === "string" || message.byteLength > FRAME_SIZE) throw new Error("invalid upstream frame");
+      clearTimeout(this.timer);
+      this.timer = setTimeout(() => this.fail(504, "publisher stopped sending data"), 60_000);
+      const result = message.byteLength ? this.parser.execute(Buffer.from(message)) : this.parser.finish();
+      if (result instanceof Error || (!message.byteLength && !this.done)) throw new Error("incomplete HTTP response");
+    } catch {
+      this.fail(502, "invalid publisher response");
+    }
+  }
+
+  end(error) {
+    if (this.done) return;
+    this.done = true;
+    clearTimeout(this.timer);
+    this.request.signal.removeEventListener("abort", this.abort);
+    this.ended();
+    if (this.controller) {
+      if (error) this.controller.error(error);
+      else this.controller.close();
+    }
+    try { this.socket.close(error ? 1011 : 1000); } catch { /* already closed */ }
+  }
+
+  fail(status, message) {
+    this.response.resolve({ status, headers: { "Cache-Control": "no-store" }, body: message + "\n" });
+    this.end(new Error(message));
+  }
+}

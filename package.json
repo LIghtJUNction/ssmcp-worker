@@ -1,0 +1,21 @@
+{
+  "name": "ssmcp-worker",
+  "version": "0.1.0",
+  "description": "Deploy a private SSMCP receiver on Cloudflare Workers",
+  "scripts": {
+    "test": "node --test",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "type": "module",
+  "devDependencies": {
+    "wrangler": "4.172.1"
+  },
+  "dependencies": {
+    "http-parser-js": "0.5.10"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT"
+}
