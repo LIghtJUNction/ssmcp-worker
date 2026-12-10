@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { bearer, deny, json, matches, namePattern, now, readLimited, secretPattern, sign, verify } from "./auth.js";
 import { Devices, discovery, publisherPurpose } from "./device.js";
+import { allowMcp, ClientOAuth, denyMcp, metadata, oauthPrefix } from "./client-oauth.js";
 import { Exchange, requestBytes } from "./http-tunnel.js";
 
 const SESSION = "mcp-session-id";
@@ -39,12 +40,12 @@ export default {
     }
     if (!ready) return new Response("Configure the Worker secrets first.\n", { status: 503 });
 
-    if (path.startsWith("/.well-known/") && request.method === "GET") return discovery(url, env.SSMCP_USER);
+    if (path.startsWith("/.well-known/") && request.method === "GET") return metadata(url) ?? discovery(url, env.SSMCP_USER);
     if (path === "/oauth/verify" && request.method === "GET") {
       return new Response(null, { status: 302, headers: { Location: "https://github.com/login/device", "Cache-Control": "no-store" } });
     }
     const relay = env.RELAY.getByName("instance");
-    if (OAUTH.has(path)) return relay.fetch(request);
+    if (OAUTH.has(path) || path.startsWith(oauthPrefix + "/")) return relay.fetch(request);
     if (path === "/tunnel/" + env.SSMCP_USER) {
       if (request.headers.has("Origin") || url.search) return deny();
       return relay.fetch(request);
@@ -52,7 +53,8 @@ export default {
     if (path === "/mcp" || path.startsWith("/mcp/")) {
       const origin = request.headers.get("Origin");
       if (origin !== null && origin !== url.origin) return new Response(null, { status: 403 });
-      if (!await matches(bearer(request), env.SSMCP_MCP_TOKEN)) return deny();
+      const token = bearer(request);
+      if (!await matches(token, env.SSMCP_MCP_TOKEN) && !await allowMcp(env, url, token)) return denyMcp(url);
       if (!["GET", "POST", "DELETE"].includes(request.method)) {
         return new Response(null, { status: 405, headers: { Allow: "GET, POST, DELETE" } });
       }
@@ -70,11 +72,13 @@ export class Relay extends DurableObject {
     super(ctx, env);
     // Cloudflare handles native WebSocket ping/pong. Idle channels survive hibernation.
     this.devices = new Devices(ctx.storage.sql, env);
+    this.clientOAuth = new ClientOAuth(ctx.storage.sql, env, this.devices);
   }
 
   async fetch(request) {
     const url = new URL(request.url);
     if (OAUTH.has(url.pathname)) return this.devices.handle(request, url);
+    if (url.pathname.startsWith(oauthPrefix + "/")) return this.clientOAuth.handle(request, url);
     if (url.pathname.startsWith("/tunnel/")) return this.upgrade(request);
     if (this.pending + this.exchanges.size >= MAX_REQUESTS) return new Response(null, { status: 503 });
     this.pending++;

@@ -100,7 +100,7 @@ export class Devices {
     }
   }
 
-  async poll(device, client, time) {
+  async poll(device, client, time, onOwner = () => issue(this.env, client)) {
     if (!/^[\w-]{43}$/.test(device ?? "")) return error("invalid_grant");
     const row = this.sql.exec("SELECT upstream, next_poll, interval FROM github_devices WHERE device=? AND client=? AND expires>?",
       device, client, time).toArray()[0];
@@ -129,7 +129,7 @@ export class Devices {
       return error("access_denied");
     }
     try {
-      if (await githubOwner(upstream.access_token, this.env.GITHUB_OWNER_ID)) return issue(this.env, client);
+      if (await githubOwner(upstream.access_token, this.env.GITHUB_OWNER_ID)) return onOwner();
     } catch {
       return error("temporarily_unavailable", 502);
     }
@@ -161,6 +161,8 @@ export class Devices {
       return issue(this.env, client);
     }
     if (form.get("grant_type") !== DEVICE_GRANT) return error("unsupported_grant_type");
+    const registered = await verify(key, "registration", client);
+    if (!registered) return error("invalid_client");
     return this.poll(form.get("device_code"), client, time);
   }
 }

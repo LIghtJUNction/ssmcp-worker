@@ -69,6 +69,14 @@ ssmcp -F publisher.toml --device-code owner@ssmcp.example.com
 
 ## 3. 连接 MCP 客户端
 
+### ChatGPT
+
+将 Streamable HTTP URL 设为 `$worker/mcp/_hosts/laptop`（将 `laptop` 换成已上线的发布端名称），选择 OAuth 和 Dynamic Client Registration。授权页面会显示授权的资源路径；点击继续后，用部署时指定的 GitHub 账号完成设备码批准，再返回页面点确认。不需要把静态 MCP Token 复制到 ChatGPT。
+
+Worker 为 MCP 客户端提供独立的 OAuth issuer，使用授权码、S256 PKCE、新版 ChatGPT 固定回调和资源绑定。令牌仅对授权时指定的 MCP URL 有效，不能用来注册或连接发布设备。浏览器授权不改变发布端的 GitHub Device Flow。若切换发布端地址，先保留原连接并验证新端点。
+
+### 其他支持静态 Bearer 的 MCP 客户端
+
 使用 Streamable HTTP，URL 为 `$worker/mcp/_hosts/laptop`，请求头为 `Authorization: Bearer <SSMCP_MCP_TOKEN>`。在 MCP 客户端的凭据设置中填入密钥文件里的 `SSMCP_MCP_TOKEN`。
 
 也可以在部署机器使用 SSMCP 命令验证文件。这里从密钥文件读取值，避免把 Token 写进命令历史。
