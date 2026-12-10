@@ -120,7 +120,7 @@ export class ClientOAuth {
     const approved = await this.devices.poll(flow.device, flow.browser, now(), async () => json({ approved: true }));
     const result = await approved.json();
     if (!result.approved) {
-      if (["authorization_pending", "slow_down"].includes(result.error)) return this.approvalPage(flow.userCode, ticket);
+      if (["authorization_pending", "slow_down"].includes(result.error)) return this.approvalPage(flow.userCode, ticket, true);
       return page("<p>管理员身份验证未通过，请从 ChatGPT 重新发起授权。</p>", null, 403);
     }
     const code = await this.sign("code", {
@@ -134,8 +134,8 @@ export class ClientOAuth {
     } });
   }
 
-  approvalPage(userCode, ticket) {
-    return page(githubCode(userCode) + button("finish", ticket, "已完成 GitHub 验证"), null);
+  approvalPage(userCode, ticket, pending = false) {
+    return page(githubCode(userCode, pending) + button("finish", ticket, "手动检查验证结果"), null);
   }
 
   async authorize(url) {

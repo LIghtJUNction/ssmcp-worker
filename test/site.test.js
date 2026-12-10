@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { site } from "../src/site.js";
+import { githubCode, site } from "../src/site.js";
 
 function visit(path, method = "GET") {
   const url = new URL(path, "https://relay.example.org");
@@ -19,6 +19,21 @@ test("personal relay uses the current host and root MCP endpoint", async () => {
   assert.match(guide, /ssmcp --device-code alice@relay\.example\.org/);
   assert.match(guide, /ls \/_hosts<\/code>/);
   assert.match(guide, /ls \/_hosts\/light/);
+});
+
+test("home links carry only the publisher user code to the verification page", () => {
+  const response = visit("/?user_code=ACDE-FG23&extra=ignored");
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get("Location"), "https://relay.example.org/oauth/verify?user_code=ACDE-FG23");
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+});
+
+test("GitHub link keeps a visible code and a working no-script fallback", () => {
+  const html = githubCode("1234-ABCD");
+  assert.match(html, /<strong>1234-ABCD<\/strong>/);
+  assert.ok(html.includes('href="https://github.com/login/device?user_code=1234-ABCD"'));
+  assert.match(html, /rel="noopener noreferrer"/);
+  assert.ok(githubCode("A&B").includes("?user_code=A%26B"));
 });
 
 test("site assets are local and unrelated requests pass through", () => {

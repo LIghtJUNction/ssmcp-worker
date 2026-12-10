@@ -68,7 +68,7 @@ ssmcp -F publisher.toml --device-code owner@ssmcp.example.com
 
 发布端显示的 **SSMCP 设备码** 由当前中继签发，10 分钟内有效。打开发布端给出的完整链接，页面会带入该码。也可以在 `$worker/oauth/verify` 手动输入。
 
-1. 首次使用浏览器时，点击「验证 GitHub 账号」。页面会显示单独的 **GitHub 验证码**。只在 GitHub 输入这组验证码，然后返回原标签页，点击「已完成 GitHub 验证」。
+1. 首次登录时，依次点击「验证 GitHub 账号」和「复制验证码并打开 GitHub」。如果 GitHub 仍要求输入，请粘贴刚复制的 **GitHub 验证码**。浏览器禁止复制时，可手动复制页面上的码。验证后返回原标签页，页面会检查结果。若未跳转，请点击「手动检查验证结果」。
 2. 在中继页面核对 **SSMCP 设备码**、设备名、发布账号和中继地址。确认请求由自己发起后，点击「允许发布」。遇到陌生设备，请点击「拒绝」。
 3. 同一浏览器登录后 15 分钟内，可直接打开其他设备的链接逐台确认。每项请求单独生效，首次登录时每个请求最多可发起四次 GitHub 验证。
 
@@ -80,7 +80,7 @@ ssmcp -F publisher.toml --device-code owner@ssmcp.example.com
 
 ### ChatGPT
 
-打开中继首页，复制 `$worker/mcp` 作为 Streamable HTTP URL，选择 OAuth 和 Dynamic Client Registration。授权页面会显示授权的资源路径；点击继续后，用部署时指定的 GitHub 账号完成设备码批准，再返回页面点确认。不需要把静态 MCP Token 复制到 ChatGPT。
+打开中继首页，复制 `$worker/mcp` 作为 Streamable HTTP URL，选择 OAuth 和 Dynamic Client Registration。核对页面显示的资源路径后，用部署时指定的 GitHub 账号完成验证。返回原标签页后，页面会检查结果并跳转到 ChatGPT。不需要把静态 MCP Token 复制到 ChatGPT。
 
 Worker 为 MCP 客户端提供独立的 OAuth issuer，使用授权码、S256 PKCE、新版 ChatGPT 固定回调和资源绑定。令牌仅对授权时指定的 MCP URL 有效，不能用来注册或连接发布设备。MCP 客户端授权独立于发布设备确认。若切换发布端地址，先保留原连接并验证新端点。
 

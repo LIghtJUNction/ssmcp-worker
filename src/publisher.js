@@ -22,10 +22,9 @@ const expired = () => page("请求已失效", `<p>请打开设备上最新的登
 const denied = () => page("未通过管理员验证", "<p>请使用此中继指定的 GitHub 账号重新验证。</p>", 403);
 
 function githubPage(code, ticket, pending, localCode) {
-  return page("验证管理员身份", `${githubCode(code)}
-${pending ? "<p>还未收到 GitHub 的确认，请稍后再试。</p>" : ""}
-${form(localCode, ticket, [["finish", "已完成 GitHub 验证"]])}
-<p>验证通过后，还需在此核对 SSMCP 设备码并确认授权。</p>`);
+  return page("验证管理员身份", `${githubCode(code, pending)}
+${form(localCode, ticket, [["finish", "手动检查验证结果"]])}
+<p>验证通过后，请核对设备并确认发布。</p>`);
 }
 
 // GitHub authenticates the browser. Only the operator's subsequent local
@@ -109,8 +108,8 @@ ${form(row.code, ticket, [["approve", "允许发布"], ["deny", "拒绝"]])}`, 2
       if (signedIn) return review(row, ownerToken);
       const browser = nonce(32);
       const ticket = await sign(key, csrf(browser), { phase: "login", id: row.id, code, exp: row.expires, login: nonce() });
-      return page("登录 SSMCP", `<p>SSMCP 设备码</p><strong>${row.code}</strong>
-<p>先用 GitHub 验证管理员身份，再回到本站确认设备。GitHub 会使用另一组验证码。登录后 15 分钟内可继续确认其他设备。</p>
+      return page("登录 SSMCP", `<p>已带入 SSMCP 设备码</p><strong>${row.code}</strong>
+<p>先用 GitHub 验证身份，再核对设备。15 分钟内可在此浏览器继续确认其他设备。</p>
 ${form(row.code, ticket, [["login", "验证 GitHub 账号"]])}`, 200, cookie("__Host-ssmcp-login-" + row.code, browser, ttl));
     }
     if (request.method !== "POST") return failure("invalid_request", 405);

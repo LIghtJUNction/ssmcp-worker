@@ -101,6 +101,10 @@ input, button {
 }
 input { font-size: 1.12rem; letter-spacing: .08em; width: 11ch; box-sizing: content-box; min-height: 1.9rem; text-transform: uppercase; }
 button { font: inherit; cursor: pointer; }
+#github-device { display: inline-flex; align-items: center; min-height: 2.75rem; padding: .2rem 1rem;
+  background: var(--ink); color: var(--page); text-decoration: none; border-radius: .15rem; }
+#github-note { font-size: .94rem; color: var(--muted); }
+main:has(#github-device) form button { border: none; padding-inline: 0; text-decoration: underline; text-underline-offset: .25em; }
 button:hover { background: var(--hover); }
 button[value=deny] { border-color: transparent; }
 .snippet { background: var(--code); border-left: 2px solid var(--line); padding: .4rem 1rem; flex-wrap: nowrap; }
@@ -126,6 +130,43 @@ const copyScript = `for (const button of document.querySelectorAll(".snippet but
     }
     setTimeout(() => button.textContent = "复制", 2200);
   };
+}
+
+const github = document.getElementById("github-device");
+if (github) {
+  const finish = document.querySelector('main button[value="finish"], main form[action="/client-oauth/finish"] button');
+  const note = document.getElementById("github-note");
+  const code = document.querySelector("main .snippet strong");
+  let opened = false;
+  let left = false;
+  let submitting = false;
+  if (navigator.clipboard?.writeText) github.textContent = "复制验证码并打开 GitHub";
+  github.addEventListener("click", async () => {
+    opened = true;
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      note.textContent = "验证码已复制。完成 GitHub 验证后，请返回此页。";
+    } catch {
+      note.textContent = "浏览器未允许复制，请手动复制上方验证码。";
+    }
+  });
+  // A return from GitHub may check identity, never approve a publisher.
+  const resume = () => {
+    if (!opened || !finish || submitting) return;
+    if (document.hidden || !document.hasFocus()) {
+      left = true;
+    } else if (left) {
+      opened = false;
+      finish.form.requestSubmit(finish);
+    }
+  };
+  window.addEventListener("blur", resume);
+  window.addEventListener("focus", resume);
+  document.addEventListener("visibilitychange", resume);
+  finish?.form.addEventListener("submit", event => {
+    if (submitting) event.preventDefault();
+    submitting = true;
+  });
 }`;
 
 export function escape(value) {
@@ -136,8 +177,13 @@ function snippet(value, tag = "code") {
   return `<div class="snippet"><${tag}>${escape(value)}</${tag}><button hidden type="button" aria-live="polite">复制</button></div>`;
 }
 
-export function githubCode(code) {
-  return `<p>复制下方的 GitHub 验证码，在 <a href="https://github.com/login/device" target="_blank" rel="noopener noreferrer">GitHub</a> 输入，完成后回到此页。</p>${snippet(code, "strong")}`;
+export function githubCode(code, pending = false) {
+  // GitHub may still ask for a paste. Only its short user code belongs in this link.
+  const link = "https://github.com/login/device?user_code=" + encodeURIComponent(code);
+  return `<p>GitHub 验证码</p>${snippet(code, "strong")}
+<p><a id="github-device" href="${link}" target="_blank" rel="noopener noreferrer">打开 GitHub</a></p>
+<p id="github-note" role="status">如果 GitHub 没有自动填码，请粘贴上方的验证码。验证后返回此页。</p>
+${pending ? "<p>尚未收到 GitHub 的确认。验证完成后，请稍等几秒再检查。</p>" : ""}`;
 }
 
 export const deviceForm = `<form action="/oauth/verify" method="get">
@@ -185,6 +231,11 @@ export function site(request, url, user) {
     case "/copy.js":
       return new Response(copyScript, { headers: { "Content-Type": "text/javascript; charset=utf-8" } });
     case "/":
+      if (url.searchParams.has("user_code")) {
+        const target = new URL("/oauth/verify", url);
+        target.searchParams.set("user_code", url.searchParams.get("user_code"));
+        return new Response(null, { status: 302, headers: { Location: target.href, "Cache-Control": "no-store" } });
+      }
       return page("", `<article>
         <h1>把自己的设备<br>接到同一个入口</h1>
         <p class="intro">在电脑和手机上<a href="/guide">启动 SSMCP</a>，再将下面的地址填入 MCP 客户端，就能访问各台设备上挂载的文件、工具和服务。</p>
@@ -195,7 +246,8 @@ export function site(request, url, user) {
       return page("使用指南", `<h2>在设备上启动 SSMCP</h2>
         <p><a href="https://github.com/LIghtJUNction/ssmcp/releases">安装 SSMCP</a>，配置要发布的资源。每台设备用不同的 <code>publisher_name</code>，例如 <code>light</code>。</p>
         ${snippet("ssmcp --device-code " + user + "@" + url.host)}
-        <p>打开终端中的链接，或在<a href="/oauth/verify">设备授权</a>页输入 SSMCP 设备码。首次登录时，用另一组验证码在 GitHub 验证身份。返回本站核对设备，点击「允许发布」，保持发布进程运行。</p>
+        <p>打开终端中的完整链接，SSMCP 设备码会自动填入。也可以在<a href="/oauth/verify">设备授权</a>页手动输入。</p>
+        <p>首次登录时，点击「复制验证码并打开 GitHub」。如需输入，请粘贴刚复制的 GitHub 验证码。验证后返回本站，核对设备并点击「允许发布」。请保持发布进程运行。</p>
         <h2>连接 MCP 客户端</h2>
         <p>在 ChatGPT 中添加以下地址，选择 OAuth 和动态客户端注册，按提示完成授权。</p>
         ${snippet(endpoint)}

@@ -91,7 +91,11 @@ test("Worker verifies the owner separately, binds each decision to its device an
     assert.equal((await submit("login", start, "", origin)).status, 403);
     assert.equal((await submit("login", start, start.cookie, "https://other.example")).status, 403);
     const ticket = await pageOf(await submit("login", start), start.cookie);
-    assert.match(ticket.html, /ABCD-EFGH/);
+    assert.ok(ticket.html.includes('href="https://github.com/login/device?user_code=ABCD-EFGH"'));
+    assert.equal(ticket.code, start.code);
+    assert.ok(!ticket.html.includes(approved.device_code));
+    assert.match(ticket.html, /value="finish"/);
+    assert.doesNotMatch(ticket.html, /value="approve"/);
     assert.equal((await submit("login", start)).status, 429);
     assert.equal((await submit("finish", ticket)).status, 200);
     doSql.exec("UPDATE github_devices SET next_poll=0");

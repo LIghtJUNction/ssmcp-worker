@@ -73,10 +73,13 @@ test("browser OAuth requires GitHub owner approval, exact callback, S256, and si
     assert.equal(start.status, 200);
     assert.equal((await post("start", { ticket }, headers)).status, 400);
     const raw = await start.text();
-    assert.match(raw, /ABCD-EFGH/);
+    assert.ok(raw.includes('href="https://github.com/login/device?user_code=ABCD-EFGH"'));
+    assert.match(raw, /action="\/client-oauth\/finish"/);
     assert.doesNotMatch(raw, /github-synthetic/);
     const next = ticketOf(raw);
-    assert.equal((await post("finish", { ticket: next }, headers)).status, 200);
+    const pending = await post("finish", { ticket: next }, headers);
+    assert.equal(pending.status, 200);
+    assert.match(await pending.text(), /尚未收到 GitHub 的确认/);
     sql.exec("UPDATE github_devices SET next_poll=0");
     return post("finish", { ticket: next }, headers);
   }
