@@ -97,7 +97,7 @@ function setup(t, bytes = fixture(BLOCK_SIZE + 73), options = {}) {
       return response;
     },
   };
-  const fetchSource = async (url, signal) => {
+  const fetchSource = options.useDefaultFetch ? undefined : async (url, signal) => {
     assert.equal(url, sourceURL);
     assert.equal(signal.aborted, false);
     native.fetches++;
@@ -131,6 +131,38 @@ test("dedicated descriptor declares client file expansion", () => {
   assert.equal(receiveTool.name, "receive_file");
   assert.deepEqual(receiveTool._meta["openai/fileParams"], ["file"]);
   assert.deepEqual(receiveTool.inputSchema.required, ["file", "destination"]);
+});
+
+test("production source fetch uses a workerd-supported redirect mode", async t => {
+  const f = setup(t, fixture(37), { useDefaultFetch: true });
+  const fetch = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, sourceURL);
+    assert.equal(options.redirect, "manual");
+    assert.equal(options.signal.aborted, false);
+    return stream([f.bytes]);
+  });
+  const first = await f.start();
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "complete");
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.deepEqual(f.native.target, f.bytes);
+});
+
+test("production source fetch rejects redirects without following or publishing", async t => {
+  const f = setup(t, fixture(37), { useDefaultFetch: true });
+  const fetch = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, sourceURL);
+    assert.equal(options.redirect, "manual");
+    return new Response(null, { status: 302, headers: { location: "https://other.example.test/object" } });
+  });
+  const first = await f.start();
+  await f.drain();
+  const status = await f.status(first.id);
+  assert.equal(status.status, "failed");
+  assert.match(status.error, /HTTP 302/);
+  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal(f.native.target, undefined);
+  assert.equal(f.native.stage.cancelled, true);
 });
 
 test("multi-segment binary publishes exact bytes and never exposes source secrets", async t => {

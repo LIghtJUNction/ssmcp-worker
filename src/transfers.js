@@ -102,7 +102,9 @@ function input(value) {
 // Cloudflare's global fetch uses public network routing. Do not use a service binding.
 async function publicFetch(url, signal) {
   try {
-    return await fetch(sourceURL(url), { redirect: "error", signal, cache: "no-store",
+    // Workerd's redirect="error" requires an additional compatibility flag.
+    // Manual mode exposes redirects so consume() rejects every non-200 reply.
+    return await fetch(sourceURL(url), { redirect: "manual", signal, cache: "no-store",
       headers: { "Accept-Encoding": "identity" } });
   } catch { broken("File source HTTPS fetch failed", true); }
 }
