@@ -149,7 +149,7 @@ if (github) {
     opened = true;
     try {
       await navigator.clipboard.writeText(code.textContent);
-      note.textContent = "验证码已复制。完成 GitHub 验证后，请返回此页。";
+      note.textContent = github.dataset?.returnApp ? "验证码已复制。验证成功后可直接返回 SSMCP。" : "验证码已复制。完成 GitHub 验证后，请返回此页。";
     } catch {
       note.textContent = "浏览器未允许复制，请手动复制上方验证码。";
     }
@@ -181,12 +181,14 @@ function snippet(value, tag = "code") {
   return `<div class="snippet"><${tag}>${escape(value)}</${tag}><button hidden type="button" aria-live="polite">复制</button></div>`;
 }
 
-export function githubCode(code, pending = false) {
+export function githubCode(code, pending = false, handoff = "") {
   // GitHub may still ask for a paste. Only its short user code belongs in this link.
-  const link = "https://github.com/login/device?user_code=" + encodeURIComponent(code);
+  const link = handoff || "https://github.com/login/device?user_code=" + encodeURIComponent(code);
+  const target = handoff ? 'data-return-app="true"' : 'target="_blank"';
+  const after = handoff ? "验证成功后可直接返回 SSMCP。" : "验证后返回此页。";
   return `<p>GitHub 验证码</p>${snippet(code, "strong")}
-<p><a id="github-device" href="${link}" target="_blank" rel="noopener noreferrer">打开 GitHub</a></p>
-<p id="github-note" role="status">如果 GitHub 没有自动填码，请粘贴上方的验证码。验证后返回此页。</p>
+<p><a id="github-device" href="${escape(link)}" ${target} rel="noopener noreferrer">打开 GitHub</a></p>
+<p id="github-note" role="status">如果 GitHub 没有自动填码，请粘贴上方的验证码。${after}</p>
 ${pending ? "<p>尚未收到 GitHub 的确认。验证完成后，请稍等几秒再检查。</p>" : ""}`;
 }
 

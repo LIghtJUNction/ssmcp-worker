@@ -38,6 +38,7 @@ export function metadata(url) {
       token_endpoint_auth_methods_supported: ["none"], code_challenge_methods_supported: ["S256"],
       scopes_supported: [scope, management], authorization_response_iss_parameter_supported: true,
       ssmcp_management_endpoint: issuer + "/mobile",
+      ssmcp_completion_endpoint: issuer + "/complete",
     });
   }
   if (url.pathname === resourcePrefix || url.pathname.startsWith(resourcePrefix + "/mcp")) {
@@ -82,6 +83,9 @@ export class ClientOAuth {
     this.env = env;
     this.devices = devices;
     sql.exec("CREATE TABLE IF NOT EXISTS mcp_oauth_grants (id TEXT PRIMARY KEY, expires INTEGER)");
+    sql.exec(`CREATE TABLE IF NOT EXISTS mcp_loopback (
+      receipt TEXT PRIMARY KEY, ticket TEXT NOT NULL, expires INTEGER NOT NULL, code TEXT
+    )`);
   }
 
   sign(kind, data) { return sign(this.env.SSMCP_SIGNING_KEY, purpose(this.env, kind), data); }
@@ -118,6 +122,10 @@ export class ClientOAuth {
     }
     const form = new URLSearchParams(body);
     if (path === "/token") return this.token(url, form);
+    if (path === "/complete") {
+      if (request.headers.has("Origin")) return error("invalid_request", 403);
+      return this.complete(url, form);
+    }
     if (path !== "/start" && path !== "/finish") return new Response(null, { status: 404 });
     if (request.headers.get("Origin") !== url.origin) return error("invalid_request", 403);
     const browser = new RegExp("(?:^|;\\s*)" + cookie + "=([\\w-]{43})(?:;|$)").exec(request.headers.get("Cookie") ?? "")?.[1];
@@ -133,6 +141,19 @@ export class ClientOAuth {
       const result = await this.devices.start(flow.browser, url, now());
       const started = await result.json();
       if (!result.ok) return problem("暂时无法连接 GitHub，请重新发起授权。", result.status);
+      if (flow.loopback) {
+        // Visit the local listener before GitHub takes over the Custom Tab. The app
+        // can then finish even if this browser page never regains focus.
+        const receipt = nonce(32);
+        const expires = Math.min(flow.exp, now() + started.expires_in);
+        const ticket = await this.sign("loopback", { ...flow, device: started.device_code, exp: expires });
+        this.sql.exec("DELETE FROM mcp_loopback WHERE expires<=?", now());
+        this.sql.exec("INSERT INTO mcp_loopback VALUES (?,?,?,NULL)", await digest(receipt), ticket, expires);
+        const link = new URL(flow.redirect);
+        link.search = new URLSearchParams({ state: flow.state, iss: url.origin + oauthPrefix,
+          ssmcp_pending: receipt, user_code: started.user_code }).toString();
+        return page(githubCode(started.user_code, false, link.href), null, 200, flow.redirect);
+      }
       const next = await this.sign("device", { ...flow, device: started.device_code, userCode: started.user_code });
       return this.approvalPage(started.user_code, next, false, flow.redirect);
     }
@@ -142,16 +163,51 @@ export class ClientOAuth {
       if (["authorization_pending", "slow_down"].includes(result.error)) return this.approvalPage(flow.userCode, ticket, true, flow.redirect);
       return problem("管理员身份验证未通过，请重新发起授权。", 403);
     }
-    const code = await this.sign("code", {
-      id: nonce(), client: flow.client, challenge: flow.challenge, resource: flow.resource, exp: now() + 90,
-      redirect: flow.redirect, audience: flow.audience,
-    });
+    const code = await this.issueCode(flow);
     const redirect = new URL(flow.redirect ?? chatgptRedirect);
     redirect.search = new URLSearchParams({ code, state: flow.state, iss: url.origin + oauthPrefix }).toString();
     return new Response(null, { status: 303, headers: {
       Location: redirect.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
       "Set-Cookie": cookie + "=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",
     } });
+  }
+
+  issueCode(flow) {
+    return this.sign("code", {
+      id: nonce(), client: flow.client, challenge: flow.challenge, resource: flow.resource, exp: now() + 90,
+      redirect: flow.redirect, audience: flow.audience,
+    });
+  }
+
+  async complete(url, form) {
+    const receipt = form.get("receipt");
+    const verifier = form.get("code_verifier");
+    if (!challengePattern.test(receipt ?? "") || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier ?? "")) return error("invalid_grant");
+    const key = await digest(receipt);
+    const row = this.sql.exec("SELECT ticket,code FROM mcp_loopback WHERE receipt=? AND expires>?", key, now()).toArray()[0];
+    if (!row) return error("expired_token", 410);
+    const flow = await this.verify("loopback", row.ticket);
+    if (!flow?.loopback || flow.exp <= now() || flow.issuer !== url.origin || !nativeRedirect(flow.redirect) ||
+        flow.client !== form.get("client_id") || flow.resource !== form.get("resource") ||
+        flow.redirect !== form.get("redirect_uri") || await digest(verifier) !== flow.challenge ||
+        (flow.audience && flow.audience !== this.devices.publisher.audience(url))) return error("invalid_grant");
+    const approved = code => json({ status: "approved", code, state: flow.state, iss: url.origin + oauthPrefix });
+    // Retries after lost responses get the same single-use code, never a second grant.
+    if (row.code) return approved(row.code);
+    const result = await this.devices.poll(flow.device, flow.browser, now(), async () => json({ approved: true }));
+    const data = await result.json();
+    if (data.error === "authorization_pending" || data.error === "slow_down") {
+      const next = this.sql.exec("SELECT next_poll FROM github_devices WHERE device=?", flow.device).toArray()[0];
+      return json({ status: "pending", interval: Math.max(1, (next?.next_poll ?? now() + 5) - now()) }, 202);
+    }
+    if (!data.approved) {
+      if (data.error === "expired_token") return error("expired_token", 410);
+      return error("access_denied", 403);
+    }
+    const code = await this.issueCode(flow);
+    const saved = this.sql.exec("UPDATE mcp_loopback SET code=?, expires=MIN(expires,?) WHERE receipt=? AND expires>? AND code IS NULL RETURNING receipt",
+      code, now() + 90, key, now()).toArray();
+    return saved.length ? approved(code) : error("expired_token", 410);
   }
 
   approvalPage(userCode, ticket, pending, redirect) {
@@ -169,6 +225,8 @@ export class ClientOAuth {
     // Only a loopback client may request management, explicitly, for the root MCP resource.
     const redirect = registration.redirect ?? chatgptRedirect;
     const native = nativeRedirect(redirect);
+    const loopback = native && p.get("ssmcp_completion") === "loopback";
+    if (p.has("ssmcp_completion") && !loopback) return error("invalid_request");
     const manage = native && p.get("scope") === combined && resource === url.origin + "/mcp";
     if (p.get("response_type") !== "code" || p.get("redirect_uri") !== redirect ||
         !state || state.length > 512 || p.get("code_challenge_method") !== "S256" ||
@@ -177,7 +235,7 @@ export class ClientOAuth {
     const browser = nonce(32);
     const audience = manage ? this.devices.publisher.audience(url) : undefined;
     const signed = await this.sign("consent", { browser, state, resource, challenge, client, issuer: url.origin,
-      redirect, audience, exp: now() + 600 });
+      redirect, audience, loopback, exp: now() + 600 });
     if (native) {
       const notice = "<p>本机应用将能调用 <code>" + esc(new URL(resource).pathname) +
         "</code> 下的工具，包括设备允许的写入操作。</p>" +

@@ -166,3 +166,71 @@ test("pending devices require number matching, honor expiry and share one decisi
   sql.exec("UPDATE publisher_requests SET expires=0");
   assert.equal((await api({ id: pending.id, decision: "deny" })).status, 410);
 });
+
+async function beginLoopback(t) {
+  const f = fixture(t);
+  const metadataUrl = new URL("/.well-known/oauth-authorization-server/client-oauth", origin);
+  assert.equal((await metadata(metadataUrl).json()).ssmcp_completion_endpoint, origin + "/client-oauth/complete");
+  const { client_id } = await (await f.register(redirect)).json();
+  const consent = await f.authorize({ client_id, ssmcp_completion: "loopback" });
+  const headers = { Origin: origin, Cookie: consent.headers.get("Set-Cookie").split(";")[0] };
+  const html = await consent.text();
+  assert.match(html, /同意管理设备/);
+  const ticket = html.match(/name="ticket" value="([^"]+)"/)[1];
+  assert.equal((await f.post("start", { ticket }, { Origin: origin })).status, 400);
+  const page = await (await f.post("start", { ticket }, headers)).text();
+  assert.doesNotMatch(page, /client-oauth\/finish|name="ticket"/);
+  assert.match(page, /直接返回 SSMCP/);
+  const link = new URL(page.match(/id="github-device" href="([^"]+)"/)[1].replaceAll("&amp;", "&"));
+  assert.equal(link.origin + link.pathname, redirect);
+  assert.equal(link.searchParams.get("state"), "state-test");
+  assert.equal(link.searchParams.get("iss"), origin + "/client-oauth");
+  assert.equal(link.searchParams.get("user_code"), "ABCD-EFGH");
+  const receipt = link.searchParams.get("ssmcp_pending");
+  assert.match(receipt, /^[\w-]{43}$/);
+  const data = { client_id, redirect_uri: redirect, resource, code_verifier: "v".repeat(43), receipt };
+  const check = (changes, extra) => f.post("complete", { ...data, ...changes }, extra);
+  return { ...f, data, check };
+}
+
+test("Android completes after closing GitHub without returning to the relay page", async t => {
+  const { sql, check, data, post } = await beginLoopback(t);
+  for (const bad of [{ client_id: "other" }, { redirect_uri: redirect + "/" }, { resource: origin + "/mcp/x" },
+      { code_verifier: "x".repeat(43) }, { receipt: "no" }]) assert.equal((await check(bad)).status, 400);
+  assert.equal((await check({}, { Origin: origin })).status, 403);
+  assert.equal((await check({ receipt: "q".repeat(43) })).status, 410);
+  const pending = await check();
+  assert.equal(pending.status, 202);
+  const hint = await pending.json();
+  assert.equal(hint.status, "pending");
+  assert.ok(hint.interval > 0 && hint.interval <= 5);
+  sql.exec("UPDATE github_devices SET next_poll=0");
+  const done = await (await check()).json();
+  assert.equal(done.status, "approved");
+  assert.equal(done.state, "state-test");
+  assert.equal(done.iss, origin + "/client-oauth");
+  assert.deepEqual(await (await check()).json(), done);
+  const grant = { ...data, code: done.code, grant_type: "authorization_code" };
+  delete grant.receipt;
+  const token = await (await post("token", grant)).json();
+  assert.equal(token.scope, scope);
+  assert.ok(token.management_token);
+  assert.ok(await allowMcp(env, new URL(resource), token.access_token));
+  assert.equal((await post("token", grant)).status, 400);
+  sql.exec("UPDATE mcp_loopback SET expires=0");
+  assert.equal((await check()).status, 410);
+});
+
+test("no approval on a different GitHub owner, slow_down or device expiry", async t => {
+  const { sql, check } = await beginLoopback(t);
+  sql.exec("UPDATE github_devices SET next_poll=0");
+  globalThis.fetch.mock.mockImplementationOnce(async () => Response.json({ error: "slow_down", interval: 12 }));
+  const wait = await (await check()).json();
+  assert.equal(wait.status, "pending");
+  assert.ok(wait.interval >= 11);
+  sql.exec("UPDATE github_devices SET next_poll=0");
+  globalThis.fetch.mock.mockImplementation(async url => url.includes("oauth/access_token")
+    ? Response.json({ access_token: "synthetic", token_type: "bearer" }) : Response.json({ id: 12345 }));
+  assert.equal((await check()).status, 403);
+  assert.equal((await check()).status, 410);
+});
