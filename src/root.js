@@ -11,7 +11,7 @@ const mcp = "io.modelcontextprotocol/";
 // Publisher sessions and legacy clients still negotiate via initialize.
 const protocols = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const supported = [modern, ...protocols];
-const serverInfo = { name: "ssmcpd", version: "0.23.0" };
+const serverInfo = { name: "ssmcpd", version: "0.23.1" };
 const capabilities = { tools: {} };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();

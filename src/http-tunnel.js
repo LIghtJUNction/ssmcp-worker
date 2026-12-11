@@ -40,8 +40,8 @@ export function retryable(method, path, body) {
 
 // Only an authenticated publisher can offer compression. Each file exchange
 // gets an independent instance of the same block codec as the native relay.
-export function transferCodec(module, offered, method, path) {
-  if (!offered || method !== "PUT" || !/^\/_\/transfer\/[a-f0-9]{32}$/.test(path)) return null;
+export function transferCodec(module, offered, method, path, compression = "auto") {
+  if (compression !== "auto" || !offered || method !== "PUT" || !/^\/_\/transfer\/[a-f0-9]{32}$/.test(path)) return null;
   const { buffer, memory, transfer_block } = new WebAssembly.Instance(module).exports;
   return (bytes, encode) => {
     const ptr = buffer(bytes.byteLength);

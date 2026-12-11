@@ -118,6 +118,8 @@ const upload = "/_/transfer/" + "1".repeat(32);
 const codec = () => transferCodec(wasm, true, "PUT", upload);
 
 test("file transport needs a publisher offer and an internal upload", () => {
+  assert.equal(transferCodec(wasm, true, "PUT", upload, "off"), null);
+  assert.equal(typeof transferCodec(wasm, true, "PUT", upload, "auto"), "function");
   for (const offered of [false, undefined]) assert.equal(transferCodec(wasm, offered, "PUT", upload), null);
   for (const method of ["POST", "HEAD", "DELETE"]) assert.equal(transferCodec(wasm, true, method, upload), null);
   for (const path of ["/", "/_/fs", "/_/transfer", upload + "?other"]) {

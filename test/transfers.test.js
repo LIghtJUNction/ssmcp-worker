@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { BLOCK_SIZE, Transfers, receiveTool } from "../src/transfers.js";
+import { BLOCK_SIZE, Transfers, receiveTool, transferConfig } from "../src/transfers.js";
 
 const sourceURL = "https://files.example.test/object?capability=private-url-token";
 const uploadID = "a".repeat(32);
@@ -103,7 +103,8 @@ function setup(t, bytes = fixture(BLOCK_SIZE + 73), options = {}) {
     native.fetches++;
     return options.source ? options.source(native.fetches, signal) : stream([bytes]);
   };
-  let transfers = new Transfers(sql, { fetchSource, clock: () => clock, millis: () => clock * 1000 });
+  const create = (config = options.config) => new Transfers(sql, { config, fetchSource, clock: () => clock, millis: () => clock * 1000 });
+  let transfers = create();
   const args = (extra = {}) => ({ file: { download_url: sourceURL, file_id: "opaque/path?private-id" },
     destination: "/_hosts/phone/transfers/file.bin", expected_size: bytes.length,
     expected_sha256: digest(bytes), ...extra });
@@ -122,7 +123,7 @@ function setup(t, bytes = fixture(BLOCK_SIZE + 73), options = {}) {
     },
     async drain() { while (pending.length) await pending.shift(); },
     advance(seconds) { clock += seconds; },
-    recover() { transfers = new Transfers(sql, { fetchSource, clock: () => clock, millis: () => clock * 1000 }); },
+    recover(config) { transfers = create(config); },
     privateJob(id) { return JSON.parse(sql.exec("SELECT data FROM file_jobs WHERE id=?", id).one().data); },
   };
 }
@@ -541,4 +542,38 @@ test("receipts from previous Worker releases do not invent historical traffic", 
   assert.equal(restored.wire, null);
   assert.equal(restored.segment_bytes, BLOCK_SIZE);
   assert.equal(restored.status, "complete");
+});
+
+test("Worker transfer settings default to auto and reject invalid values without reserving a slot", async t => {
+  assert.deepEqual(transferConfig(), { compression: "auto", adaptive_segments: true, segment_bytes: BLOCK_SIZE });
+  for (const config of [null, [], "bad", { compression: "zstd" }, { adaptive_segments: "false" },
+    { segment_kib: 127 }, { segment_kib: 1025 }, { segment_kib: 200.5 }, { segment_mib: 8 }]) {
+    assert.equal(transferConfig(config), null);
+  }
+  const f = setup(t, fixture(17), { config: { segment_kib: 0 } });
+  const failed = await f.transfers.receive(f.args(), f.ctx);
+  assert.equal(failed.isError, true);
+  assert.match(failed.content[0].text, /SSMCP_TRANSFER/);
+  assert.equal(f.native.calls.length, 0);
+  assert.equal(f.sql.exec("SELECT COUNT(*) AS n FROM file_jobs").one().n, 0);
+});
+
+test("fixed Worker segment size applies to new jobs and a resumed job without changing its offset", async t => {
+  const f = setup(t, fixture(BLOCK_SIZE + 1), { config: { adaptive_segments: false, segment_kib: 256, compression: "off" } });
+  f.native.beforePut = () => { if (f.native.puts.length === 2) throw Error("interrupted"); };
+  const first = await f.start();
+  await f.drain();
+  assert.equal(first.segment_bytes, BLOCK_SIZE / 4);
+  assert.equal((await f.status(first.id)).offset, BLOCK_SIZE / 4);
+  f.recover({ compression: "invalid" });
+  assert.equal((await f.status(first.id)).status, "paused");
+  assert.equal((await f.transfers.command("transfer resume " + first.id, f.ctx)).isError, true);
+  f.recover({ adaptive_segments: false, segment_kib: 128 });
+  await f.transfers.command("transfer resume " + first.id, f.ctx);
+  await f.drain();
+  const result = await f.status(first.id);
+  assert.equal(result.status, "complete");
+  assert.equal(result.segment_bytes, BLOCK_SIZE / 8);
+  assert.deepEqual(f.native.puts, [BLOCK_SIZE / 4, BLOCK_SIZE / 4, ...Array(6).fill(BLOCK_SIZE / 8), 1]);
+  assert.deepEqual(f.native.target, f.bytes);
 });

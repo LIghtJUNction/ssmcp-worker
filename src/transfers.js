@@ -111,10 +111,21 @@ async function publicFetch(url, signal) {
   } catch { broken("File source HTTPS fetch failed", true); }
 }
 
+// A malformed transfer binding must not disrupt shell sessions or prevent
+// looking up and cancelling an existing transfer.
+export function transferConfig(config = {}) {
+  if (!object(config) || Object.keys(config).some(k => !["compression", "adaptive_segments", "segment_kib"].includes(k))) return null;
+  const { compression = "auto", adaptive_segments = true, segment_kib = BLOCK_SIZE / 1024 } = config;
+  if (!["auto", "off"].includes(compression) || typeof adaptive_segments !== "boolean" ||
+      !Number.isInteger(segment_kib) || segment_kib < MIN_BLOCK_SIZE / 1024 || segment_kib > BLOCK_SIZE / 1024) return null;
+  return { compression, adaptive_segments, segment_bytes: segment_kib * 1024 };
+}
+
 export class Transfers {
   running = new Map();
 
-  constructor(sql, { fetchSource = publicFetch, clock = now, millis = () => performance.now() } = {}) {
+  constructor(sql, { config, fetchSource = publicFetch, clock = now, millis = () => performance.now() } = {}) {
+    this.config = transferConfig(config);
     this.millis = millis;
     this.sql = sql;
     this.fetchSource = fetchSource;
@@ -155,6 +166,7 @@ export class Transfers {
   async receive(args, ctx) {
     try {
       if (!ctx?.owner || ctx.restricted) broken("receive_file requires the authenticated account root MCP endpoint");
+      if (!this.config) broken("Invalid SSMCP_TRANSFER configuration");
       const spec = input(args);
       this.reap();
       if (this.running.size) broken("A file receive job is active; finish or cancel it first");
@@ -164,7 +176,7 @@ export class Transfers {
       const job = { ...spec, id: crypto.randomUUID().replaceAll("-", ""), owner: ctx.owner, session: peer.session,
         expires: this.clock() + TTL, status: "preparing", size: spec.expected_size, sha256: spec.expected_sha256,
         offset: 0, received: 0, verified: false, error: null, upload: null,
-        segment: BLOCK_SIZE, wire: emptyLeg() };
+        segment: this.config.segment_bytes, wire: emptyLeg() };
       this.save(job);
       const receipt = output(this.view(job));
       this.start(job, ctx);
@@ -206,6 +218,8 @@ export class Transfers {
         if (this.running.has(job.id)) return output(this.view(job));
         if (this.running.size) broken("Another file receive job is active");
         if (!job.url) broken("File reference expired; select the file again");
+        if (!this.config) broken("Invalid SSMCP_TRANSFER configuration");
+        if (!this.config.adaptive_segments || !job.segment) job.segment = this.config.segment_bytes;
         job.status = "preparing";
         job.error = null;
         this.save(job);
@@ -338,7 +352,7 @@ export class Transfers {
     job.offset = receipt.offset;
     // Adapt only after confirmed full blocks. Small tails and the final
     // commit are not representative; never queue more than one bounded PUT.
-    if (bytes.length === job.segment) {
+    if (this.config.adaptive_segments && bytes.length === job.segment) {
       const elapsed = this.millis() - started;
       if (elapsed > 3000) job.segment = Math.max(MIN_BLOCK_SIZE, job.segment / 2);
       else if (elapsed < 750) job.segment = Math.min(BLOCK_SIZE, job.segment * 2);
@@ -373,8 +387,7 @@ export class Transfers {
     const reader = response.body?.getReader();
     const hash = createHash("sha256");
     let total = 0, used = 0, lastByte;
-    job.segment ??= BLOCK_SIZE;
-    const block = new Uint8Array(BLOCK_SIZE);
+    const block = new Uint8Array(this.config.adaptive_segments ? BLOCK_SIZE : job.segment);
     job.received = 0;
     try {
       for (;;) {

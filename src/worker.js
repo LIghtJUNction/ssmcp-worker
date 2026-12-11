@@ -88,7 +88,7 @@ export class Relay extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     // Cloudflare handles native WebSocket ping/pong. Idle channels survive hibernation.
-    this.transfers = new Transfers(ctx.storage.sql);
+    this.transfers = new Transfers(ctx.storage.sql, { config: env.SSMCP_TRANSFER });
     this.root = new Root(ctx.storage.sql, receiver, env, this.transfers);
     this.devices = new Devices(ctx.storage.sql, env);
     this.clientOAuth = new ClientOAuth(ctx.storage.sql, env, this.devices);
@@ -270,7 +270,7 @@ export class Relay extends DurableObject {
   async exchange(peer, request, path, body, session, destination) {
     const chunks = requestBytes(request, path, body, session);
     const send = async ({ ws, lz4 }) => {
-      const codec = transferCodec(receiver, lz4, request.method, path);
+      const codec = transferCodec(receiver, lz4, request.method, path, this.transfers.config?.compression);
       const exchange = new Exchange(ws, request, () => this.exchanges.delete(ws), codec);
       this.exchanges.set(ws, exchange);
       const reply = await exchange.send(chunks, destination);
