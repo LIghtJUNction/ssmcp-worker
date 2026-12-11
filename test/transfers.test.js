@@ -103,7 +103,7 @@ function setup(t, bytes = fixture(BLOCK_SIZE + 73), options = {}) {
     native.fetches++;
     return options.source ? options.source(native.fetches, signal) : stream([bytes]);
   };
-  let transfers = new Transfers(sql, { fetchSource, clock: () => clock });
+  let transfers = new Transfers(sql, { fetchSource, clock: () => clock, millis: () => clock * 1000 });
   const args = (extra = {}) => ({ file: { download_url: sourceURL, file_id: "opaque/path?private-id" },
     destination: "/_hosts/phone/transfers/file.bin", expected_size: bytes.length,
     expected_sha256: digest(bytes), ...extra });
@@ -122,7 +122,7 @@ function setup(t, bytes = fixture(BLOCK_SIZE + 73), options = {}) {
     },
     async drain() { while (pending.length) await pending.shift(); },
     advance(seconds) { clock += seconds; },
-    recover() { transfers = new Transfers(sql, { fetchSource, clock: () => clock }); },
+    recover() { transfers = new Transfers(sql, { fetchSource, clock: () => clock, millis: () => clock * 1000 }); },
     privateJob(id) { return JSON.parse(sql.exec("SELECT data FROM file_jobs WHERE id=?", id).one().data); },
   };
 }
@@ -483,4 +483,62 @@ test("concurrent resume and repeated cancel share a paused job's cancellation", 
     await cancellation;
     await f.drain();
   }
+});
+
+test("slow acknowledgements shrink PUTs, fast acknowledgements recover within bounds", async t => {
+  const f = setup(t, fixture(4 * BLOCK_SIZE + 1));
+  f.native.afterPut = () => { if (f.native.puts.length <= 4) f.advance(4); };
+  const first = await f.start();
+  await f.drain();
+  const result = await f.status(first.id);
+  assert.equal(result.status, "complete");
+  assert.equal(result.segment_bytes, BLOCK_SIZE);
+  assert.deepEqual(f.native.puts, [BLOCK_SIZE, BLOCK_SIZE / 2, BLOCK_SIZE / 4, BLOCK_SIZE / 8,
+    BLOCK_SIZE / 8, BLOCK_SIZE / 4, BLOCK_SIZE / 2, BLOCK_SIZE, BLOCK_SIZE / 4, 1]);
+  assert.deepEqual(f.native.target, f.bytes);
+});
+
+test("only file PUTs update tunnel counters, including an interrupted attempt across resume", async t => {
+  const f = setup(t, fixture(97));
+  const send = f.ctx.send;
+  f.ctx.send = (...args) => {
+    const [, method, , bytes, , , wire] = args;
+    if (method === "PUT") {
+      wire.payload_bytes += bytes.length + 10;
+      wire.uncompressed_bytes += bytes.length + 10;
+    } else assert.equal(wire, undefined);
+    return send(...args);
+  };
+  f.native.beforePut = () => { throw Error("lost reply"); };
+  const first = await f.start();
+  await f.drain();
+  const paused = await f.status(first.id);
+  assert.equal(paused.status, "paused");
+  const zero = { payload_bytes: 0, uncompressed_bytes: 0, compressed_blocks: 0 };
+  assert.deepEqual(first.wire, { source: zero, destination: zero });
+  assert.deepEqual(paused.wire.source, zero);
+  assert.equal(paused.wire.destination.payload_bytes, 106);
+  f.native.beforePut = null;
+  f.recover();
+  await f.transfers.command("transfer resume " + first.id, f.ctx);
+  await f.drain();
+  const resumed = await f.status(first.id);
+  assert.equal(resumed.status, "complete");
+  assert.deepEqual(resumed.wire.destination, { payload_bytes: 223, uncompressed_bytes: 223, compressed_blocks: 0 });
+  assert.equal(resumed.offset, 97);
+});
+
+test("receipts from previous Worker releases do not invent historical traffic", async t => {
+  const f = setup(t, fixture(97));
+  const first = await f.start();
+  await f.drain();
+  const legacy = f.privateJob(first.id);
+  delete legacy.wire;
+  delete legacy.segment;
+  f.transfers.save(legacy);
+  f.recover();
+  const restored = await f.status(first.id);
+  assert.equal(restored.wire, null);
+  assert.equal(restored.segment_bytes, BLOCK_SIZE);
+  assert.equal(restored.status, "complete");
 });

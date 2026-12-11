@@ -163,7 +163,7 @@ export class Relay extends DurableObject {
       owner: createHash("sha256").update(epoch + "\0" + url.origin + "\0" + principal).digest("hex"),
       peers,
       waitUntil: promise => this.ctx.waitUntil(promise),
-      send: async (peer, method, path, body, headers, signal) => {
+      send: async (peer, method, path, body, headers, signal, destination) => {
         if ((!await matches(token, this.env.SSMCP_MCP_TOKEN) && !await allowMcp(this.env, url, token)) ||
             !await this.clientOAuth.activeAccess(request)) return new Response(null, { status: 401 });
         const socket = await this.available(epoch, peer.name, peer.session);
@@ -171,7 +171,7 @@ export class Relay extends DurableObject {
         // Job lifetime is independent of the original MCP request. Identity and
         // native endpoints come from the authorized job, never caller headers.
         const internal = new Request(url.origin + "/mcp", { method, headers, signal });
-        return this.exchange(socket, internal, path, body);
+        return this.exchange(socket, internal, path, body, undefined, destination);
       },
     };
   }
@@ -267,13 +267,13 @@ export class Relay extends DurableObject {
     } while (Date.now() < end);
   }
 
-  async exchange(peer, request, path, body, session) {
+  async exchange(peer, request, path, body, session, destination) {
     const chunks = requestBytes(request, path, body, session);
     const send = async ({ ws, lz4 }) => {
       const codec = transferCodec(receiver, lz4, request.method, path);
       const exchange = new Exchange(ws, request, () => this.exchanges.delete(ws), codec);
       this.exchanges.set(ws, exchange);
-      const reply = await exchange.send(chunks);
+      const reply = await exchange.send(chunks, destination);
       return { response: new Response(reply.body, reply), disconnected: !exchange.headersReceived && reply.status === 502 };
     };
     const { response, disconnected } = await send(peer);

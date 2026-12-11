@@ -3,6 +3,8 @@ import { namePattern, now, readLimited } from "./auth.js";
 
 export const MAX_FILE_SIZE = 8 * 1024 * 1024 * 1024;
 export const BLOCK_SIZE = 1024 * 1024;
+const MIN_BLOCK_SIZE = 128 * 1024;
+const emptyLeg = () => ({ payload_bytes: 0, uncompressed_bytes: 0, compressed_blocks: 0 });
 const TTL = 900;
 const endpoint = "/_/transfer";
 const empty = new Uint8Array();
@@ -112,7 +114,8 @@ async function publicFetch(url, signal) {
 export class Transfers {
   running = new Map();
 
-  constructor(sql, { fetchSource = publicFetch, clock = now } = {}) {
+  constructor(sql, { fetchSource = publicFetch, clock = now, millis = () => performance.now() } = {}) {
+    this.millis = millis;
     this.sql = sql;
     this.fetchSource = fetchSource;
     this.clock = clock;
@@ -137,6 +140,9 @@ export class Transfers {
     return { id: job.id, kind: "receive_file", source: job.source, destination: job.destination, status: job.status,
       size: job.size, sha256: job.sha256, offset: job.offset, overwrite: job.overwrite,
       received_bytes: job.received, transferred_bytes: job.offset, source_verified: job.verified,
+      // HTTPS is not a publisher tunnel. A pre-telemetry receipt has no measured totals.
+      wire: job.wire ? { source: emptyLeg(), destination: { ...job.wire } } : null,
+      segment_bytes: job.segment ?? BLOCK_SIZE,
       expires_in: Math.max(0, job.expires - this.clock()), error: job.error };
   }
   get(id, owner) {
@@ -157,7 +163,8 @@ export class Transfers {
       if (!peer) broken("Destination device is offline or unavailable");
       const job = { ...spec, id: crypto.randomUUID().replaceAll("-", ""), owner: ctx.owner, session: peer.session,
         expires: this.clock() + TTL, status: "preparing", size: spec.expected_size, sha256: spec.expected_sha256,
-        offset: 0, received: 0, verified: false, error: null, upload: null };
+        offset: 0, received: 0, verified: false, error: null, upload: null,
+        segment: BLOCK_SIZE, wire: emptyLeg() };
       this.save(job);
       const receipt = output(this.view(job));
       this.start(job, ctx);
@@ -260,7 +267,8 @@ export class Transfers {
       headers["content-type"] = "application/json";
     }
     let response;
-    try { response = await ctx.send(peer, method, endpoint + suffix, bytes, headers, signal); }
+    try { response = await ctx.send(peer, method, endpoint + suffix, bytes, headers, signal,
+      method === "PUT" ? job.wire : undefined); }
     catch { broken("Device transfer connection unavailable", true); }
     if (!response.ok) {
       await response.body?.cancel();
@@ -321,12 +329,20 @@ export class Transfers {
   async uploadBlock(job, ctx, run, bytes) {
     this.checkpoint(job, run);
     const expectedOffset = job.offset + bytes.length;
+    const started = this.millis();
     const response = await this.native(job, ctx, "PUT", "/" + job.upload, bytes);
     const receipt = await this.data(response);
     if (!["partial", "complete"].includes(receipt.status) || receipt.offset !== expectedOffset || receipt.size !== job.size || receipt.sha256 !== job.sha256) {
       broken("Invalid device upload acknowledgement", true);
     }
     job.offset = receipt.offset;
+    // Adapt only after confirmed full blocks. Small tails and the final
+    // commit are not representative; never queue more than one bounded PUT.
+    if (bytes.length === job.segment) {
+      const elapsed = this.millis() - started;
+      if (elapsed > 3000) job.segment = Math.max(MIN_BLOCK_SIZE, job.segment / 2);
+      else if (elapsed < 750) job.segment = Math.min(BLOCK_SIZE, job.segment * 2);
+    }
     if (receipt.status === "complete") {
       if (job.offset !== job.size) broken("Incomplete upload completion receipt");
       job.status = "complete";
@@ -357,6 +373,7 @@ export class Transfers {
     const reader = response.body?.getReader();
     const hash = createHash("sha256");
     let total = 0, used = 0, lastByte;
+    job.segment ??= BLOCK_SIZE;
     const block = new Uint8Array(BLOCK_SIZE);
     job.received = 0;
     try {
@@ -378,11 +395,14 @@ export class Transfers {
           let start = Math.max(0, job.offset + used - begin);
           const end = Math.min(value.length, job.size - 1 - begin);
           while (start < end) {
-            const count = Math.min(BLOCK_SIZE - used, end - start);
+            const count = Math.min(job.segment - used, end - start);
             block.set(value.subarray(start, start + count), used);
             used += count;
             start += count;
-            if (used === BLOCK_SIZE) { await this.uploadBlock(job, ctx, run, block); used = 0; }
+            if (used === job.segment) {
+              await this.uploadBlock(job, ctx, run, block.subarray(0, used));
+              used = 0;
+            }
           }
         }
       }

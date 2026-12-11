@@ -131,9 +131,17 @@ test("negotiated PUT preserves headers, payload and receipt across native LZ4 fr
   const sent = [];
   const socket = { send: part => sent.push(part), close() {} };
   const exchange = new Exchange(socket, request, () => {}, codec());
-  const reply = exchange.send(requestBytes(request, upload, payload));
+  const counters = { payload_bytes: 0, uncompressed_bytes: 0, compressed_blocks: 0 };
+  const parts = requestBytes(request, upload, payload);
+  const reply = exchange.send(parts, counters);
   assert.equal(sent.shift(), "ssmcp-connect-lz4-v1");
   assert.equal(sent.pop().byteLength, 0);
+  assert.deepEqual(counters, {
+    payload_bytes: sent.reduce((n, frame) => n + frame.byteLength, 0),
+    uncompressed_bytes: parts[0].byteLength + payload.byteLength,
+    compressed_blocks: sent.filter(frame => frame[0] === 1).length,
+  });
+  assert.ok(counters.compressed_blocks > 0);
   const publisher = codec();
   assert.equal(sent[0][0], 0);
   const head = new TextDecoder().decode(publisher(sent.shift(), false));
@@ -170,4 +178,22 @@ test("literal blocks back off, resample, and reject malformed input", async () =
     exchange.receive(Uint8Array.from(invalid).buffer);
     assert.equal((await pending).status, 502);
   }
+});
+
+test("raw file statistics exclude failed frames and accumulate resumed sends", async () => {
+  const request = new Request("https://worker.example/mcp", { method: "PUT" });
+  const counters = { payload_bytes: 0, uncompressed_bytes: 0, compressed_blocks: 0 };
+  const socket = {
+    send(frame) { if (frame.byteLength === 11) throw new Error("disconnected"); },
+    close() {},
+  };
+  const exchange = new Exchange(socket, request, () => {});
+  const failed = await exchange.send([new Uint8Array(FRAME_SIZE + 11)], counters);
+  assert.equal(failed.status, 502);
+  assert.deepEqual(counters, { payload_bytes: FRAME_SIZE, uncompressed_bytes: FRAME_SIZE, compressed_blocks: 0 });
+  const resumed = new Exchange(socket, request, () => {});
+  const pending = resumed.send([new Uint8Array(42)], counters);
+  resumed.receive(frame("HTTP/1.1 204 No Content\r\n\r\n"));
+  assert.equal((await pending).status, 204);
+  assert.deepEqual(counters, { payload_bytes: FRAME_SIZE + 42, uncompressed_bytes: FRAME_SIZE + 42, compressed_blocks: 0 });
 });

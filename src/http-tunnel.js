@@ -95,14 +95,22 @@ export class Exchange {
     request.signal.addEventListener("abort", this.abort, { once: true });
   }
 
-  send(chunks) {
+  send(chunks, destination) {
     try {
       this.socket.send(this.codec ? "ssmcp-connect-lz4-v1" : "ssmcp-connect-v1");
       const size = this.codec ? FRAME_SIZE - 1 : FRAME_SIZE;
       for (const chunk of chunks) {
         for (let i = 0; i < chunk.length; i += size) {
           const bytes = chunk.subarray(i, i + size);
-          this.socket.send(this.codec ? this.codec(bytes, true) : bytes);
+          const frame = this.codec ? this.codec(bytes, true) : bytes;
+          this.socket.send(frame);
+          // Count accepted binary payloads, including the internal HTTP head
+          // and codec tags. Exclude START, replies, WebSocket framing and TLS.
+          if (destination) {
+            destination.payload_bytes += frame.byteLength;
+            destination.uncompressed_bytes += bytes.byteLength;
+            if (frame.byteLength < bytes.byteLength) destination.compressed_blocks++;
+          }
         }
       }
       this.socket.send(new Uint8Array());
