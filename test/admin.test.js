@@ -14,7 +14,7 @@ test("public capabilities identify the Worker and its exact shared receiver sour
   assert.equal(info.headers.get("Cache-Control"), "no-store");
   assert.deepEqual(await info.json(), { schema_version: 1, runtime: "worker",
     resource: url.origin + "/mcp", billing_mode: "free", admin_path: "/account/admin",
-    context_path: "/account/context", capabilities: ["devices", "agents", "skills"], receiver_revision: revision });
+    context_path: "/account/context", capabilities: ["devices", "agents", "skills", "receive_file"], receiver_revision: revision });
 });
 
 test("only a GitHub owner login opens the short-lived device view", async t => {

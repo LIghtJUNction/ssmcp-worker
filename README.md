@@ -127,6 +127,17 @@ SSMCP_MCP_TOKEN="$(sed -n 's/^SSMCP_MCP_TOKEN=//p' "$secrets")" \
 
 预期输出包含 `hello from SSMCP`。未指定设备的命令使用会话建立时的默认设备，优先选 `default`，其次按设备名字典序选择。访问多台设备时请显式使用 `/_hosts/设备名`。
 
+### 接收 ChatGPT 文件
+
+在账号根目录调用 `receive_file`，提供客户端选中的 `file` 和实际可写的 `destination`，例如 `/_hosts/phone/transfers/video.mp4`。客户端要求本地路径时，传入已存在文件的绝对路径。平台会把它转换成临时 HTTPS 文件引用。也可以调用带独立 `file` 参数的 `shell`，将命令写为 `receive_file {"destination":"/_hosts/phone/transfers/video.mp4"}`。
+
+Worker 返回任务编号后，用 `transfer status ID` 查询进度。`transfer list` 列出当前客户端的任务，`transfer resume ID` 恢复暂停任务，`transfer cancel ID` 取消任务。以状态 `complete` 为完成依据。取消时如果设备已经完成写入，回执会保持 `complete`，文件继续保留。
+
+Worker 使用现有设备连接，每块最多传输 1 MiB。设备先写入临时文件，确认实际长度和 SHA-256 后才提交目标文件。默认拒绝覆盖同名文件，需要替换时显式设置 `overwrite: true`。已知原文件大小和哈希时，可提供 `expected_size` 和 `expected_sha256`。任一项缺失时，Worker 会先完整读取一次源文件计算元数据，再读取一次并传输，来源必须允许重复下载。
+
+单个文件上限为 8 GiB，任务有效期为 15 分钟，每个中继同时接收一个文件。实际完成时间取决于源站和设备速度。恢复任务要求临时链接仍有效，且原设备发布进程保持同一会话。Worker 重启后会保留任务回执并将未完成任务标记为暂停，恢复时先向设备确认已写入的偏移量。缩小根目录后的会话无法发起文件接收。
+
+
 ## 4. 与其他中继分享挂载资源
 
 默认关闭跨站访问。只有这台 Worker 的所有者可以代表本站访问对端，使用根 `/mcp` 的已授权客户端共享同一个身份。对端授权绑定本站域名与 `GITHUB_OWNER_ID`。同名账号不会自动继承权限。

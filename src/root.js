@@ -2,6 +2,7 @@ import { terminalResult } from "./terminal.js";
 import { AgentFiles, instructions } from "./agents.js";
 import { Federation } from "./federation.js";
 import { json, nonce, now, readLimited } from "./auth.js";
+import { receiveTool } from "./transfers.js";
 
 const sessionHeader = "mcp-session-id";
 const protocolHeader = "mcp-protocol-version";
@@ -61,7 +62,7 @@ export function program(module) {
 export class Root {
   queues = new Map();
 
-  constructor(sql, module, env = {}) {
+  constructor(sql, module, env = {}, transfers = null) {
     // Malformed optional guides must not interrupt OAuth, sessions, or mounted tools.
     try {
       this.guides = new AgentFiles(env, sql);
@@ -70,14 +71,24 @@ export class Root {
     }
     this.sql = sql;
     this.module = module;
+    this.transfers = transfers;
     this.federation = new Federation(sql, env);
     this.tool = program(module)({ tool: true });
     this.tool.description = instructions + " " + this.tool.description;
+    if (transfers) {
+      this.tool.inputSchema.properties.file = receiveTool.inputSchema.properties.file;
+      this.tool._meta = { ...this.tool._meta, "openai/fileParams": ["file"] };
+      this.tool.description += "\nReceive a selected file with receive_file JSON and the separate file input. Inspect jobs with transfer status/list/resume/cancel. File transfers require the account root.";
+    }
     if (this.federation.config) this.tool.description += "\nUse ls /_shared for trusted relays. Access grants with /_shared/RELAY/NAME or /_users/OWNER@RELAY/~DEVICE/PATH. Only explicitly granted files support write or fixed exec without arguments.";
     sql.exec("CREATE TABLE IF NOT EXISTS root_sessions (id TEXT PRIMARY KEY, epoch TEXT, expires INTEGER, state TEXT)");
   }
 
-  async handle(request, epoch, peers, send, audience = epoch) {
+  tools(restricted = false) {
+    return this.transfers && !restricted ? [this.tool, receiveTool] : [this.tool];
+  }
+
+  async handle(request, epoch, peers, send, audience = epoch, files) {
     const id = request.headers.get(sessionHeader);
     const version = request.headers.get(protocolHeader);
     if (request.method !== "POST" && (version === modern || request.method !== "DELETE")) {
@@ -94,7 +105,7 @@ export class Root {
       const meta = rpc.params?._meta;
       if (version === modern || rpc.method === "server/discover" ||
           meta?.[mcp + "protocolVersion"] !== undefined || meta?.[mcp + "clientCapabilities"] !== undefined) {
-        return this.stateless(request.headers, rpc, peers, send, audience, new URL(request.url).origin);
+        return this.stateless(request.headers, rpc, peers, send, audience, new URL(request.url).origin, files);
       }
     }
     if (version && !protocols.includes(version)) return empty(400);
@@ -132,9 +143,13 @@ export class Root {
       } else if (!("id" in rpc)) return empty(202);
       else if (rpc.method === "ping") response = json({ jsonrpc: "2.0", id: rpc.id, result: {} });
       else if (!state.ready) return empty(400);
-      else if (rpc.method === "tools/list") response = json({ jsonrpc: "2.0", id: rpc.id, result: { tools: [this.tool] } });
+      else if (rpc.method === "tools/list") response = json({ jsonrpc: "2.0", id: rpc.id, result: { tools: this.tools(state.restricted) } });
+      else if (rpc.method === "tools/call" && rpc.params?.name === "receive_file" && this.transfers) {
+        const result = await this.transfers.receive(rpc.params.arguments, { ...files, restricted: !!state.restricted });
+        response = json({ jsonrpc: "2.0", id: rpc.id, result });
+      }
       else if (rpc.method === "tools/call" && rpc.params?.name === "shell") {
-        const result = await this.shell(state, rpc.params.arguments, peers, send, audience, new URL(request.url).origin);
+        const result = await this.shell(state, rpc.params.arguments, peers, send, audience, new URL(request.url).origin, files);
         response = json({ jsonrpc: "2.0", id: rpc.id, result: terminalResult(rpc.params, result) });
       } else return json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "Only the filesystem shell is exposed" } });
       this.sql.exec("UPDATE root_sessions SET state=?,expires=? WHERE id=?", JSON.stringify(state), now()+3600, id);
@@ -145,7 +160,7 @@ export class Root {
     }
   }
 
-  async stateless(headers, { id, method, params }, peers, send, audience, origin) {
+  async stateless(headers, { id, method, params }, peers, send, audience, origin, files) {
     if (id === undefined) return empty(202);
     const error = (code, message, data) => json({ jsonrpc: "2.0", id, error: { code, message, data } },
       code === -32601 ? 404 : 400);
@@ -166,22 +181,28 @@ export class Root {
       _meta: { ...result._meta, [mcp + "serverInfo"]: serverInfo } } });
     const cache = { ttlMs: 0, cacheScope: "private" };
     if (method === "server/discover") return complete({ supportedVersions: supported, capabilities, instructions, ...cache });
-    if (method === "tools/list") return complete({ tools: [this.tool], ...cache });
+    if (method === "tools/list") return complete({ tools: this.tools(), ...cache });
     if (method !== "tools/call") return error(-32601, "Method not found");
+    if (name === "receive_file" && this.transfers) return complete(await this.transfers.receive(params.arguments, { ...files, restricted: false }));
     if (name !== "shell") return error(-32602, "Unknown tool");
 
     // A single program can use cd/chroot across stages. No publisher session
     // survives the request, even if initialization fails or a link is evicted.
     const state = { ...shellState(peers()), opened: [] };
     try {
-      const result = await this.shell(state, params.arguments, peers, send, audience, origin);
+      const result = await this.shell(state, params.arguments, peers, send, audience, origin, files);
       return complete(terminalResult(params, result));
     } finally {
       await closeLinks(state.opened, send);
     }
   }
 
-  async shell(state, args, peers, send, audience, origin) {
+  async shell(state, args, peers, send, audience, origin, files) {
+    if (args?.file !== undefined && args?.interpreter !== undefined) return failure("A file input requires a direct receive_file command");
+    if (this.transfers && args?.interpreter === undefined) {
+      const result = await this.transfers.command(args?.command, { ...files, restricted: !!state.restricted }, args?.file);
+      if (result !== null) return result;
+    }
     const next = program(this.module);
     let action = next({ args, names: list(peers()), restricted: !!state.restricted });
     while (!action.result) {

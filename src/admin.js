@@ -10,7 +10,7 @@ export const adminPath = "/account/admin";
 export function relayInfo(url) {
   return json({ schema_version: 1, runtime: "worker", resource: url.origin + "/mcp",
     billing_mode: "free", admin_path: adminPath, context_path: contextPath,
-    capabilities: ["devices", "agents", "skills"], receiver_revision: revision });
+    capabilities: ["devices", "agents", "skills", "receive_file"], receiver_revision: revision });
 }
 
 const ttl = 600;

@@ -2,8 +2,9 @@ import { Buffer } from "node:buffer";
 import { HTTPParser } from "http-parser-js";
 
 export const FRAME_SIZE = 16 * 1024;
-const REQUEST_HEADERS = ["accept", "content-type", "last-event-id", "mcp-protocol-version", "mcp-method", "mcp-name"];
-const RESPONSE_HEADERS = new Set(["allow", "content-encoding", "content-type", "mcp-protocol-version", "mcp-session-id", "retry-after", "x-ssmcp-export"]);
+const REQUEST_HEADERS = ["accept", "content-type", "last-event-id", "mcp-protocol-version", "mcp-method", "mcp-name", "upload-offset"];
+const RESPONSE_HEADERS = new Set(["allow", "content-encoding", "content-type", "mcp-protocol-version", "mcp-session-id", "retry-after", "x-ssmcp-export",
+  "upload-offset", "upload-length", "upload-complete", "ssmcp-transfer-status", "etag"]);
 const encoder = new TextEncoder();
 
 export function requestBytes(request, path, body, session) {
@@ -56,7 +57,7 @@ export class Exchange {
       for (let i = 0; i < headers.length; i += 2) {
         if (RESPONSE_HEADERS.has(headers[i].toLowerCase())) output.append(headers[i], headers[i + 1]);
       }
-      const noBody = [204, 205, 304].includes(statusCode);
+      const noBody = request.method === "HEAD" || [204, 205, 304].includes(statusCode);
       if (noBody) this.response.resolve({ status: statusCode, headers: output, body: null });
       else {
         const stream = new ReadableStream({

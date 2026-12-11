@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { createHash } from "node:crypto";
 import { bearer, deny, json, matches, namePattern, now, readLimited, secretPattern, sign, verify } from "./auth.js";
 import { Devices, discovery, publisherPurpose } from "./device.js";
 import { allowMcp, ClientOAuth, denyMcp, metadata, oauthPrefix } from "./client-oauth.js";
@@ -7,6 +8,7 @@ import { contextPath } from "./context.js";
 import { admin, adminPath, relayInfo, signedInWebOwner } from "./admin.js";
 import { site } from "./site.js";
 import { Root, modern } from "./root.js";
+import { Transfers } from "./transfers.js";
 import { peerPath } from "./federation.js";
 import receiver from "../.wrangler/receiver/ssmcpd.wasm";
 
@@ -86,7 +88,8 @@ export class Relay extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     // Cloudflare handles native WebSocket ping/pong. Idle channels survive hibernation.
-    this.root = new Root(ctx.storage.sql, receiver, env);
+    this.transfers = new Transfers(ctx.storage.sql);
+    this.root = new Root(ctx.storage.sql, receiver, env, this.transfers);
     this.devices = new Devices(ctx.storage.sql, env);
     this.clientOAuth = new ClientOAuth(ctx.storage.sql, env, this.devices);
   }
@@ -138,7 +141,7 @@ export class Relay extends DurableObject {
           const internal = new Request(request.url, { signal: method === "DELETE" ? undefined : request.signal, method, headers });
           const body = rpc ? new TextEncoder().encode(JSON.stringify(rpc)) : new Uint8Array();
           return this.exchange(socket, internal, "/_/fs", body, id);
-        }, this.devices.publisher.audience(url));
+        }, this.devices.publisher.audience(url), this.fileContext(request, epoch, peers));
       }
       return await this.forward(request, url);
     } finally {
@@ -149,6 +152,26 @@ export class Relay extends DurableObject {
   publisherEpoch() {
     this.epoch ??= sign(this.env.SSMCP_SIGNING_KEY, "relay-epoch", [this.env.SSMCP_USER, this.env.GITHUB_OWNER_ID]);
     return this.epoch;
+  }
+
+  fileContext(request, epoch, peers) {
+    const url = new URL(request.url);
+    const token = bearer(request);
+    return {
+      owner: createHash("sha256").update(epoch + "\0" + url.origin + "\0" + token).digest("hex"),
+      peers,
+      waitUntil: promise => this.ctx.waitUntil(promise),
+      send: async (peer, method, path, body, headers, signal) => {
+        if ((!await matches(token, this.env.SSMCP_MCP_TOKEN) && !await allowMcp(this.env, url, token)) ||
+            !await this.clientOAuth.activeAccess(request)) return new Response(null, { status: 401 });
+        const socket = await this.available(epoch, peer.name, peer.session);
+        if (!socket) return new Response(null, { status: 503 });
+        // Job lifetime is independent of the original MCP request. Identity and
+        // native endpoints come from the authorized job, never caller headers.
+        const internal = new Request(url.origin + "/mcp", { method, headers, signal });
+        return this.exchange(socket, internal, path, body);
+      },
+    };
   }
 
   async upgrade(request) {

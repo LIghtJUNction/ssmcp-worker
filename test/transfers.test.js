@@ -1,0 +1,454 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { BLOCK_SIZE, Transfers, receiveTool } from "../src/transfers.js";
+
+const sourceURL = "https://files.example.test/object?capability=private-url-token";
+const uploadID = "a".repeat(32);
+const digest = value => createHash("sha256").update(value).digest("hex");
+const fixture = length => Uint8Array.from({ length }, (_, i) => (i * 67 + 31) % 256);
+const json = (value, status = 200) => Response.json(value, { status });
+
+function stream(parts, headers = {}) {
+  return new Response(new ReadableStream({ start(controller) {
+    for (const part of parts) controller.enqueue(Uint8Array.from(part));
+    controller.close();
+  } }), { headers });
+}
+
+function setup(t, bytes = fixture(BLOCK_SIZE + 73), options = {}) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const sql = { exec(query, ...args) {
+    const rows = db.prepare(query).all(...args);
+    return { toArray: () => rows, one: () => rows[0] };
+  } };
+  let clock = 1000;
+  const pending = [];
+  const native = { target: options.target, stage: null, calls: [], puts: [],
+    prepares: 0, checks: 0, deletes: 0, fetches: 0, beforePut: null, afterPut: null,
+    peers: [{ name: "phone", session: "publisher-session" }] };
+
+  function append(body, commit = true) {
+    const stage = native.stage;
+    assert.ok(stage && !stage.cancelled && !stage.complete);
+    assert.ok(stage.offset + body.length <= stage.size);
+    stage.data.set(body, stage.offset);
+    stage.offset += body.length;
+    if (commit && stage.offset === stage.size) {
+      if (digest(stage.data) !== stage.sha256) {
+        stage.failed = true;
+        return json({ error: "SHA-256 mismatch" }, 422);
+      }
+      stage.complete = true;
+      native.target = Uint8Array.from(stage.data);
+    }
+    return json({ status: stage.complete ? "complete" : "partial", offset: stage.offset,
+      size: stage.size, sha256: stage.sha256 });
+  }
+
+  const ctx = {
+    owner: "client-one", peers: () => native.peers, waitUntil: promise => pending.push(promise),
+    async send(peer, method, path, body, headers) {
+      assert.deepEqual(peer, { name: "phone", session: "publisher-session" });
+      native.calls.push([method, path]);
+      if (!native.peers.some(p => p.name === peer.name && p.session === peer.session)) return json({ error: "offline" }, 503);
+      if (method === "POST") {
+        assert.equal(path, "/_/transfer");
+        const spec = JSON.parse(new TextDecoder().decode(body));
+        assert.equal(spec.path, "/transfers/file.bin");
+        if (native.target && !spec.overwrite) return json({ error: "target exists" }, 409);
+        if (spec.action === "check_upload") {
+          native.checks++;
+          assert.equal(spec.size, undefined);
+          assert.equal(spec.sha256, undefined);
+          return json({ status: "writable", path: spec.path });
+        }
+        assert.equal(spec.action, "upload");
+        native.prepares++;
+        native.stage = { id: uploadID, size: spec.size, sha256: spec.sha256,
+          data: new Uint8Array(spec.size), offset: 0, complete: false, cancelled: false };
+        return json({ id: uploadID, size: spec.size, sha256: spec.sha256, offset: 0, status: "ready" });
+      }
+      assert.equal(path, "/_/transfer/" + uploadID);
+      const stage = native.stage;
+      if (!stage || stage.cancelled) return json({ error: "upload missing" }, 404);
+      if (method === "HEAD") return new Response(null, { headers: {
+        "upload-offset": String(stage.offset), "upload-length": String(stage.size),
+        "upload-complete": String(stage.complete), "etag": '"' + stage.sha256 + '"',
+        "ssmcp-transfer-status": stage.failed ? "failed" : stage.complete ? "complete" : "partial",
+      } });
+      if (method === "DELETE") {
+        native.deletes++;
+        if (stage.complete) return json({ status: "complete", receipt_removed: true, cancelled: false });
+        stage.cancelled = true;
+        return new Response(null, { status: 204 });
+      }
+      assert.equal(method, "PUT");
+      assert.equal(headers["content-type"], "application/octet-stream");
+      assert.equal(headers["upload-offset"], String(stage.offset));
+      const copy = Uint8Array.from(body);
+      native.puts.push(copy.length);
+      const before = await native.beforePut?.(copy, append);
+      if (before) return before;
+      const response = append(copy);
+      await native.afterPut?.(copy, append);
+      return response;
+    },
+  };
+  const fetchSource = async (url, signal) => {
+    assert.equal(url, sourceURL);
+    assert.equal(signal.aborted, false);
+    native.fetches++;
+    return options.source ? options.source(native.fetches, signal) : stream([bytes]);
+  };
+  let transfers = new Transfers(sql, { fetchSource, clock: () => clock });
+  const args = (extra = {}) => ({ file: { download_url: sourceURL, file_id: "opaque/path?private-id" },
+    destination: "/_hosts/phone/transfers/file.bin", expected_size: bytes.length,
+    expected_sha256: digest(bytes), ...extra });
+  const status = async (id, context = ctx) => {
+    const value = await transfers.command("transfer status " + id, context);
+    assert.equal(value.isError, undefined, JSON.stringify(value));
+    return value.structuredContent;
+  };
+  return {
+    bytes, native, ctx, sql, args, append, status,
+    get transfers() { return transfers; },
+    async start(extra) {
+      const result = await transfers.receive(args(extra), ctx);
+      assert.equal(result.isError, undefined, JSON.stringify(result));
+      return result.structuredContent;
+    },
+    async drain() { while (pending.length) await pending.shift(); },
+    advance(seconds) { clock += seconds; },
+    recover() { transfers = new Transfers(sql, { fetchSource, clock: () => clock }); },
+    privateJob(id) { return JSON.parse(sql.exec("SELECT data FROM file_jobs WHERE id=?", id).one().data); },
+  };
+}
+
+test("dedicated descriptor declares client file expansion", () => {
+  assert.equal(receiveTool.name, "receive_file");
+  assert.deepEqual(receiveTool._meta["openai/fileParams"], ["file"]);
+  assert.deepEqual(receiveTool.inputSchema.required, ["file", "destination"]);
+});
+
+test("multi-segment binary publishes exact bytes and never exposes source secrets", async t => {
+  const f = setup(t, fixture(2 * BLOCK_SIZE + 53));
+  const first = await f.start();
+  await f.drain();
+  const result = await f.status(first.id);
+  assert.equal(result.status, "complete");
+  assert.equal(result.offset, f.bytes.length);
+  assert.equal(result.sha256, digest(f.bytes));
+  assert.deepEqual(f.native.target, f.bytes);
+  assert.deepEqual(f.native.puts, [BLOCK_SIZE, BLOCK_SIZE, 52, 1]);
+  assert.equal(f.native.fetches, 1);
+  assert.doesNotMatch(JSON.stringify([first, result]), /private-url-token|private-id|files\.example/);
+  assert.equal(f.privateJob(first.id).url, undefined);
+});
+
+test("unknown metadata is computed with bounded two-pass streaming", async t => {
+  const f = setup(t);
+  const first = await f.start({ expected_size: undefined, expected_sha256: undefined });
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "complete");
+  assert.equal(f.native.fetches, 2);
+  assert.deepEqual(f.native.target, f.bytes);
+});
+
+test("partially supplied expected metadata remains an enforced constraint", async t => {
+  for (const extra of [
+    { expected_size: 6, expected_sha256: undefined },
+    { expected_size: undefined, expected_sha256: "0".repeat(64) },
+  ]) {
+    const f = setup(t, fixture(5));
+    const first = await f.start(extra);
+    await f.drain();
+    assert.equal((await f.status(first.id)).status, "failed");
+    assert.equal(f.native.prepares, 0);
+    assert.equal(f.native.target, undefined);
+  }
+});
+
+test("source mutation between metadata and delivery passes never publishes", async t => {
+  const body = fixture(BLOCK_SIZE + 7), changed = Uint8Array.from(body);
+  changed[changed.length - 1] ^= 0xff;
+  const f = setup(t, body, { source: number => stream([number === 1 ? body : changed]) });
+  const first = await f.start({ expected_size: undefined, expected_sha256: undefined });
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "failed");
+  assert.equal(f.native.target, undefined);
+  assert.equal(f.native.stage.cancelled, true);
+});
+
+test("a matching advertised prefix followed by extra bytes cannot commit", async t => {
+  const body = fixture(BLOCK_SIZE + 19);
+  const f = setup(t, body, { source: () => stream([body, Uint8Array.of(90)]) });
+  const first = await f.start();
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "failed");
+  assert.equal(f.native.target, undefined);
+  assert.equal(f.native.stage.cancelled, true);
+  assert.ok(f.native.stage.offset < body.length);
+});
+
+test("short source and wrong digest discard staged uploads", async t => {
+  for (const kind of ["short", "hash"]) {
+    const body = fixture(BLOCK_SIZE + 7);
+    const actual = kind === "short" ? body.subarray(0, body.length - 1) : Uint8Array.from(body);
+    if (kind === "hash") actual[0] ^= 0xff;
+    const f = setup(t, body, { source: () => stream([actual]) });
+    const first = await f.start();
+    await f.drain();
+    assert.equal((await f.status(first.id)).status, "failed");
+    assert.equal(f.native.target, undefined);
+    assert.equal(f.native.stage.cancelled, true);
+  }
+});
+
+test("empty source commits only after EOF and matching empty digest", async t => {
+  const f = setup(t, new Uint8Array());
+  const first = await f.start();
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "complete");
+  assert.deepEqual(f.native.target, new Uint8Array());
+  assert.deepEqual(f.native.puts, [0]);
+});
+
+test("default no-overwrite preserves target and avoids source download", async t => {
+  const existing = fixture(17);
+  const f = setup(t, fixture(31), { target: existing });
+  const first = await f.start();
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "failed");
+  assert.equal(f.native.fetches, 0);
+  assert.deepEqual(f.native.target, existing);
+  const next = await f.start({ overwrite: true });
+  await f.drain();
+  assert.equal((await f.status(next.id)).status, "complete");
+  assert.deepEqual(f.native.target, f.bytes);
+});
+
+test("lost final acknowledgement resumes via HEAD without re-downloading or overwriting", async t => {
+  const f = setup(t, fixture(31));
+  let lost = false;
+  f.native.afterPut = () => {
+    if (f.native.stage.complete && !lost) { lost = true; throw Error("connection lost"); }
+  };
+  const first = await f.start();
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "paused");
+  assert.deepEqual(f.native.target, f.bytes);
+  const fetches = f.native.fetches;
+  f.recover();
+  await f.transfers.command("transfer resume " + first.id, f.ctx);
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "complete");
+  assert.equal(f.native.fetches, fetches);
+  assert.equal(f.native.checks, 1);
+  assert.equal(f.native.prepares, 1);
+});
+
+test("partial segment acknowledgement loss resumes at the publisher's actual offset", async t => {
+  const f = setup(t, fixture(2 * BLOCK_SIZE + 37));
+  let lost = false;
+  f.native.beforePut = (body, append) => {
+    if (!lost) {
+      lost = true;
+      append(body.subarray(0, 12345), false);
+      throw Error("connection interrupted after partial write");
+    }
+  };
+  const first = await f.start();
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "paused");
+  assert.equal(f.native.stage.offset, 12345);
+  assert.equal((await f.status(first.id)).offset, 0);
+  await f.transfers.command("transfer resume " + first.id, f.ctx);
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "complete");
+  assert.deepEqual(f.native.target, f.bytes);
+  assert.equal(f.native.prepares, 1);
+});
+
+test("an incomplete publisher receipt with offset equal to length is finalized by empty PUT", async t => {
+  const f = setup(t, fixture(31));
+  let lost = false;
+  f.native.beforePut = (body, append) => {
+    if (!lost && f.native.stage.offset + body.length === f.native.stage.size) {
+      lost = true;
+      append(body, false);
+      throw Error("body transport failed before publisher commit");
+    }
+  };
+  const first = await f.start();
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "paused");
+  assert.equal(f.native.stage.offset, f.bytes.length);
+  assert.equal(f.native.stage.complete, false);
+  await f.transfers.command("transfer resume " + first.id, f.ctx);
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "complete");
+  assert.equal(f.native.puts.at(-1), 0);
+  assert.deepEqual(f.native.target, f.bytes);
+});
+
+test("completed publication wins cancellation racing the final PUT", async t => {
+  const f = setup(t, fixture(31));
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  f.native.beforePut = async body => {
+    if (f.native.stage.offset + body.length === f.native.stage.size) {
+      entered.resolve();
+      await release.promise;
+    }
+  };
+  const first = await f.start();
+  await entered.promise;
+  const cancelled = f.transfers.command("transfer cancel " + first.id, f.ctx);
+  release.resolve();
+  const result = await cancelled;
+  await f.drain();
+  assert.equal(result.structuredContent.status, "complete");
+  assert.deepEqual(f.native.target, f.bytes);
+  assert.equal(f.native.deletes, 0);
+});
+
+test("cancellation before final PUT discards only the incomplete stage", async t => {
+  const f = setup(t, fixture(BLOCK_SIZE + 31));
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  f.native.beforePut = async () => { entered.resolve(); await release.promise; };
+  const first = await f.start();
+  await entered.promise;
+  const cancelled = f.transfers.command("transfer cancel " + first.id, f.ctx);
+  release.resolve();
+  const result = await cancelled;
+  await f.drain();
+  assert.equal(result.structuredContent.status, "cancelled");
+  assert.equal(f.native.target, undefined);
+  assert.equal(f.native.stage.cancelled, true);
+  assert.equal(f.privateJob(first.id).url, undefined);
+});
+
+test("receipts, resume, and cancellation are isolated by client identity", async t => {
+  const f = setup(t, fixture(31));
+  const first = await f.start();
+  await f.drain();
+  const other = { ...f.ctx, owner: "client-two" };
+  for (const action of ["status", "resume", "cancel"]) {
+    const result = await f.transfers.command("transfer " + action + " " + first.id, other);
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(JSON.stringify(result), /private-url-token|file\.bin/);
+  }
+  assert.deepEqual((await f.transfers.command("transfer list", other)).structuredContent.transfers, []);
+  assert.deepEqual(f.native.target, f.bytes);
+});
+
+test("restricted roots, unexpanded file inputs, and missing peers create no jobs", async t => {
+  const f = setup(t, fixture(7));
+  assert.equal((await f.transfers.receive(f.args(), { ...f.ctx, restricted: true })).isError, true);
+  assert.equal((await f.transfers.receive({ ...f.args(), file: "file_id" }, f.ctx)).isError, true);
+  f.native.peers = [];
+  assert.equal((await f.transfers.receive(f.args(), f.ctx)).isError, true);
+  assert.equal(f.sql.exec("SELECT COUNT(*) AS n FROM file_jobs").one().n, 0);
+  assert.equal(f.native.fetches, 0);
+});
+
+test("a concurrent receive cannot reserve a second active slot", async t => {
+  const hold = Promise.withResolvers();
+  const f = setup(t, fixture(9), { source: async () => { await hold.promise; return stream([fixture(9)]); } });
+  const first = await f.start();
+  const result = await f.transfers.receive(f.args(), f.ctx);
+  assert.equal(result.isError, true);
+  hold.resolve();
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "complete");
+  assert.equal(f.native.prepares, 1);
+});
+
+test("resuming a replacement publisher session cannot send file data", async t => {
+  const f = setup(t, fixture(BLOCK_SIZE + 13));
+  let once = false;
+  f.native.beforePut = () => { if (!once) { once = true; throw Error("offline"); } };
+  const first = await f.start();
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "paused");
+  f.native.peers = [{ name: "phone", session: "replacement-session" }];
+  const fetches = f.native.fetches;
+  await f.transfers.command("transfer resume " + first.id, f.ctx);
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "paused");
+  assert.equal(f.native.fetches, fetches);
+  assert.equal(f.native.target, undefined);
+});
+
+test("cancellation cannot be confirmed after access to the publisher is denied", async t => {
+  const f = setup(t, fixture(31));
+  f.native.beforePut = () => { throw Error("lost connection"); };
+  const first = await f.start();
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "paused");
+  const result = await f.transfers.command("transfer cancel " + first.id, {
+    ...f.ctx, send: async () => json({ error: "access revoked" }, 403),
+  });
+  assert.equal(result.structuredContent.status, "paused");
+  assert.match(result.structuredContent.error, /could not be confirmed/);
+  assert.equal(f.native.stage.cancelled, false);
+});
+
+test("an invalid cancellation acknowledgement does not claim staged data was removed", async t => {
+  const f = setup(t, fixture(31));
+  f.native.beforePut = () => { throw Error("lost connection"); };
+  const first = await f.start();
+  await f.drain();
+  const result = await f.transfers.command("transfer cancel " + first.id, {
+    ...f.ctx, send: (peer, method, ...rest) => method === "DELETE"
+      ? json({ status: "unexpected" }) : f.ctx.send(peer, method, ...rest),
+  });
+  assert.equal(result.structuredContent.status, "paused");
+  assert.equal(f.native.stage.cancelled, false);
+});
+
+test("concurrent resume and repeated cancel share a paused job's cancellation", async t => {
+  const f = setup(t, fixture(31));
+  f.native.beforePut = () => { throw Error("lost connection"); };
+  const first = await f.start();
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "paused");
+  f.native.beforePut = null;
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const fetches = f.native.fetches, puts = f.native.puts.length;
+  let inspections = 0;
+  const cancelContext = { ...f.ctx, send: async (peer, method, ...rest) => {
+    if (method === "HEAD") {
+      inspections++;
+      entered.resolve();
+      await release.promise;
+    }
+    return f.ctx.send(peer, method, ...rest);
+  } };
+  const cancellation = f.transfers.command("transfer cancel " + first.id, cancelContext);
+  await entered.promise;
+  try {
+    const resumed = await f.transfers.command("transfer resume " + first.id, f.ctx);
+    assert.equal(resumed.structuredContent.status, "cancelling");
+    assert.equal(f.privateJob(first.id).cancel_requested, true);
+    const repeated = f.transfers.command("transfer cancel " + first.id, f.ctx);
+    const newJob = await f.transfers.receive(f.args(), f.ctx);
+    assert.equal(newJob.isError, true);
+    release.resolve();
+    const results = await Promise.all([cancellation, repeated]);
+    await f.drain();
+    assert.deepEqual(results.map(result => result.structuredContent.status), ["cancelled", "cancelled"]);
+    assert.equal((await f.status(first.id)).status, "cancelled");
+    assert.equal(inspections, 1);
+    assert.equal(f.native.deletes, 1);
+    assert.equal(f.native.fetches, fetches);
+    assert.equal(f.native.puts.length, puts);
+    assert.equal(f.native.target, undefined);
+  } finally {
+    release.resolve();
+    await cancellation;
+    await f.drain();
+  }
+});

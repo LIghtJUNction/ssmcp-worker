@@ -68,7 +68,7 @@ async function setup(t, env = {}) {
       body: JSON.stringify({ jsonrpc: "2.0", id: "rpc", method, params: { ...params, _meta } }),
     }), "A", () => devices, send);
   };
-  return { devices, calls, request, open, shell, modern, publisher };
+  return { root, devices, calls, request, open, shell, modern, publisher };
 }
 
 test("modern discovery and direct listing need no initialization or session", async t => {
@@ -340,4 +340,62 @@ test("terminal preserves raw streams, errors and arbitrary JSON", () => {
   params.arguments = { command: "ls", interpreter: "/bin/bash" };
   const custom = { structuredContent: { entries: [] }, content: [{ type: "text", text: json }] };
   assert.equal(terminalResult(params, custom), custom);
+});
+
+
+test("file receiver discovery and dispatch work in both MCP versions and respect chroot", async t => {
+  const { root, modern, devices, request, open, shell, calls } = await setup(t);
+  const received = [];
+  root.transfers = {
+    async receive(args, ctx) {
+      received.push({ args, restricted: ctx.restricted });
+      return ctx.restricted ? { isError: true, content: [{ type: "text", text: "account root required" }] } :
+        { content: [{ type: "text", text: "received" }] };
+    },
+    async command(command, ctx, file) {
+      if (command.startsWith("receive_file ")) return this.receive({ ...JSON.parse(command.slice(13)), file }, ctx);
+      return null;
+    },
+  };
+  const catalog = (await (await modern("tools/list")).json()).result.tools;
+  assert.deepEqual(catalog.map(t => t.name), ["shell", "receive_file"]);
+  assert.deepEqual(catalog[1]._meta["openai/fileParams"], ["file"]);
+  const args = { file: { download_url: "https://files.example/file?private=1", file_id: "file_test" },
+    destination: "/_hosts/light/files/item.bin" };
+  const direct = { name: "receive_file", arguments: args };
+  const stateless = (await (await modern("tools/call", direct)).json()).result;
+  assert.equal(stateless.resultType, "complete");
+  assert.equal(stateless.content[0].text, "received");
+  assert.equal((await modern("tools/call", direct, { "mcp-name": "shell" })).status, 400);
+  root.transfers = null;
+  devices.push({ name: "light", session: "a" });
+  await open();
+  root.transfers = { receive: async (a, c) => {
+    received.push({ args: a, restricted: c.restricted });
+    return c.restricted ? { isError: true, content: [] } : { content: [] };
+  }, command: async () => null };
+  assert.deepEqual((await (await request("tools/list", {}, 7)).json()).result.tools.map(t => t.name), ["shell", "receive_file"]);
+  await request("tools/call", direct, 8);
+  assert.deepEqual(received.at(-1), { args, restricted: false });
+  assert.deepEqual(calls, []);
+  await shell("chroot /files");
+  assert.deepEqual((await (await request("tools/list", {}, 9)).json()).result.tools.map(t => t.name), ["shell"]);
+  assert.equal((await (await request("tools/call", direct, 10)).json()).result.isError, true);
+});
+
+test("file expansion stays at the root and never reaches the filesystem router", async t => {
+  const { root, open, shell, calls } = await setup(t);
+  await open();
+  const received = [];
+  root.transfers = {
+    async command(command, ctx, file) {
+      received.push({ command, restricted: ctx.restricted, file });
+      return { content: [{ type: "text", text: "queued" }] };
+    },
+  };
+  const file = { download_url: "https://files.example/file?private=1", file_id: "file_test" };
+  assert.equal((await shell('receive_file {"destination":"/_hosts/light/files/a"}', { file })).content[0].text, "queued");
+  assert.deepEqual(received[0].file, file);
+  assert.equal((await shell("echo hi", { file, interpreter: "/_hosts/light/bash" })).isError, true);
+  assert.deepEqual(calls, []);
 });

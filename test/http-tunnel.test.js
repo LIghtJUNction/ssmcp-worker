@@ -81,3 +81,32 @@ test("stateless tool routing headers reach the publisher without a session", () 
   assert.match(text, /\r\nmcp-protocol-version: 2026-07-28\r\n/);
   assert.doesNotMatch(text, /stale|mcp-session-id/i);
 });
+
+
+test("staged binary upload offsets and receipts cross the tunnel", async () => {
+  const request = new Request("https://worker.example/mcp", {
+    method: "PUT", headers: { "upload-offset": "1048576", "content-type": "application/octet-stream",
+      Authorization: "Bearer hidden", Cookie: "secret" },
+  });
+  const [header, body] = requestBytes(request, "/_/transfer/abc", Uint8Array.of(0, 255, 1));
+  assert.match(new TextDecoder().decode(header), /upload-offset: 1048576/);
+  assert.match(new TextDecoder().decode(header), /content-length: 3/);
+  assert.doesNotMatch(new TextDecoder().decode(header), /hidden|cookie|secret/);
+  assert.deepEqual([...body], [0, 255, 1]);
+  assert.equal(retryable("PUT", "/_/transfer/abc", body), false);
+
+  const socket = { send() {}, close() {} };
+  const exchange = new Exchange(socket, new Request("https://worker.example/mcp", { method: "HEAD" }), () => {});
+  const pending = exchange.send([]);
+  exchange.receive(frame('HTTP/1.1 200 OK\r\nContent-Length: 12\r\nUpload-Offset: 12\r\nUpload-Length: 12\r\nUpload-Complete: true\r\nSsmcp-Transfer-Status: complete\r\nEtag: "hash"\r\nSet-Cookie: private\r\n\r\n'));
+  const response = await pending;
+  assert.equal(response.status, 200);
+  assert.equal(response.body, null);
+  assert.equal(response.headers.get("upload-offset"), "12");
+  assert.equal(response.headers.get("upload-length"), "12");
+  assert.equal(response.headers.get("upload-complete"), "true");
+  assert.equal(response.headers.get("ssmcp-transfer-status"), "complete");
+  assert.equal(response.headers.get("etag"), '"hash"');
+  assert.equal(response.headers.get("set-cookie"), null);
+  assert.equal(exchange.done, true);
+});
