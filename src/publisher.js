@@ -11,8 +11,9 @@ const readCookie = (request, name) => (request.headers.get("Cookie") || "").spli
 
 function userCode() {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  const code = Array.from(crypto.getRandomValues(new Uint8Array(8)), n => alphabet[n & 31]).join("");
-  return code.slice(0, 4) + "-" + code.slice(4);
+  // Both alphabets are powers of two, so each character is sampled uniformly.
+  const chars = (set) => Array.from(crypto.getRandomValues(new Uint8Array(4)), n => set[n & (set.length - 1)]).join("");
+  return chars(alphabet) + "-" + chars("23456789");
 }
 
 const form = (code, ticket, actions) => `<form action="/oauth/verify" method="post">
@@ -38,6 +39,7 @@ export class Publisher {
       id TEXT PRIMARY KEY, code TEXT UNIQUE, device TEXT UNIQUE, client TEXT UNIQUE,
       name TEXT, audience TEXT, expires INTEGER, next_poll INTEGER, state TEXT DEFAULT 'pending'
     )`);
+    sql.exec("CREATE TABLE IF NOT EXISTS mobile_attempts (id TEXT PRIMARY KEY, failures INTEGER, expires INTEGER)");
     sql.exec("CREATE TABLE IF NOT EXISTS publisher_logins (id TEXT PRIMARY KEY, request TEXT, expires INTEGER)");
   }
 
@@ -53,15 +55,63 @@ export class Publisher {
     if (this.sql.exec("SELECT COUNT(*) AS n FROM publisher_requests").one().n >= 128) {
       return failure("temporarily_unavailable", 503);
     }
-    const code = userCode();
+    const audience = this.audience(url);
+    // Avoid ambiguous matches between two pending devices on the same relay.
+    const used = new Set(this.sql.exec(`SELECT substr(code,-4) AS suffix FROM publisher_requests
+      WHERE audience=? AND state='pending'`, audience).toArray().map(row => row.suffix));
+    let code = userCode();
+    for (let i = 0; i < 8 && used.has(code.slice(-4)); i++) code = userCode();
+    if (used.has(code.slice(-4))) return failure("temporarily_unavailable", 503);
     const device = nonce(32);
     const rows = this.sql.exec(`INSERT OR IGNORE INTO publisher_requests
       (id, code, device, client, name, audience, expires, next_poll) VALUES (?,?,?,?,?,?,?,?) RETURNING id`,
-      nonce(), code, device, client, name, this.audience(url), time + ttl, time + 5).toArray();
+      nonce(), code, device, client, name, audience, time + ttl, time + 5).toArray();
     if (!rows.length) return failure("invalid_request");
     const uri = url.origin + "/oauth/verify";
     return json({ device_code: device, user_code: code, verification_uri: uri,
       verification_uri_complete: uri + "?user_code=" + code, expires_in: ttl, interval: 5 });
+  }
+
+  async mobile(request, grant) {
+    if (request.method === "GET") {
+      const rows = this.sql.exec(`SELECT id, name, expires FROM publisher_requests WHERE audience=?
+        AND state='pending' AND expires>? AND code GLOB '????-[2-9][2-9][2-9][2-9]' ORDER BY expires`,
+        grant.audience, now()).toArray();
+      return json({ account: this.env.SSMCP_USER, requests: rows.map(row => ({
+        id: row.id, title: "允许新设备发布资源？", detail: "设备名称「" + row.name + "」。请核对设备码的后四位。",
+        expires_at: row.expires, mode: "number", digits: 4,
+      })) });
+    }
+    if (request.method !== "POST") return failure("invalid_request", 405);
+    if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      return failure("invalid_request", 415);
+    }
+    const payload = await readLimited(request, 1024);
+    if (!payload) return failure("invalid_request", 413);
+    let data;
+    try { data = JSON.parse(new TextDecoder().decode(payload)); } catch { return failure("invalid_request"); }
+    const { id, decision, number } = data ?? {};
+    if (typeof id !== "string" || !/^[\w-]{32}$/.test(id) || !["approve", "deny"].includes(decision)) {
+      return failure("invalid_request");
+    }
+    // All SQL below runs synchronously on the same Durable Object as web decisions.
+    const time = now();
+    if (grant.exp <= time) return failure("invalid_token", 401);
+    const row = this.sql.exec(`SELECT code, expires FROM publisher_requests WHERE id=? AND audience=?
+      AND state='pending' AND expires>? AND code GLOB '????-[2-9][2-9][2-9][2-9]'`, id, grant.audience, time).toArray()[0];
+    if (!row) return failure("expired_request", 410);
+    if (decision === "approve") {
+      this.sql.exec("DELETE FROM mobile_attempts WHERE expires<=?", time);
+      const attempts = this.sql.exec("SELECT failures FROM mobile_attempts WHERE id=?", id).toArray()[0]?.failures ?? 0;
+      if (attempts >= 5) return failure("too_many_attempts", 429);
+      if (typeof number !== "string" || row.code.slice(-4) !== number) {
+        this.sql.exec("INSERT OR REPLACE INTO mobile_attempts VALUES (?,?,?)", id, attempts + 1, row.expires);
+        return attempts === 4 ? failure("too_many_attempts", 429) : failure("invalid_number");
+      }
+    }
+    const changed = this.sql.exec(`UPDATE publisher_requests SET state=? WHERE id=? AND audience=?
+      AND state='pending' AND expires>? RETURNING id`, decision, id, grant.audience, time).toArray();
+    return changed.length ? json({ ok: true }) : failure("expired_request", 410);
   }
 
   poll(client, device, url, issue) {

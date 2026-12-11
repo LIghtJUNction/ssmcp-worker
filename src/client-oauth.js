@@ -1,10 +1,17 @@
 import { escape as esc, githubCode, page as renderPage } from "./site.js";
-import { json, nonce, now, readLimited, sign, verify } from "./auth.js";
+import { bearer, deny, json, nonce, now, readLimited, sign, verify } from "./auth.js";
 
 export const oauthPrefix = "/client-oauth";
 export const resourcePrefix = "/.well-known/oauth-protected-resource";
 const chatgptRedirect = "https://chatgpt.com/connector_platform_oauth_redirect";
 const scope = "mcp";
+const management = "ssmcp.manage";
+const combined = scope + " " + management;
+
+function nativeRedirect(value) {
+  const match = typeof value === "string" && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/callback$/.exec(value);
+  return !!match && Number(match[1]) <= 65535;
+}
 const cookie = "__Host-ssmcp-flow";
 const accessTtl = 900;
 const refreshTtl = 30 * 86400;
@@ -29,7 +36,8 @@ export function metadata(url) {
       registration_endpoint: issuer + "/register",
       response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"],
       token_endpoint_auth_methods_supported: ["none"], code_challenge_methods_supported: ["S256"],
-      scopes_supported: [scope], authorization_response_iss_parameter_supported: true,
+      scopes_supported: [scope, management], authorization_response_iss_parameter_supported: true,
+      ssmcp_management_endpoint: issuer + "/mobile",
     });
   }
   if (url.pathname === resourcePrefix || url.pathname.startsWith(resourcePrefix + "/mcp")) {
@@ -53,9 +61,9 @@ export async function allowMcp(env, url, token) {
   return !!grant && grant.exp > now() && grant.resource === url.origin + url.pathname && grant.scope === scope;
 }
 
-function page(form, browser, status = 200) {
+function page(form, browser, status = 200, redirect = chatgptRedirect) {
   const setCookie = browser ? cookie + "=" + browser + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600" : null;
-  return renderPage("连接 ChatGPT", form, status, setCookie, chatgptRedirect);
+  return renderPage(nativeRedirect(redirect) ? "连接本机应用" : "连接 ChatGPT", form, status, setCookie, redirect);
 }
 
 function button(phase, ticket, label) {
@@ -87,6 +95,12 @@ export class ClientOAuth {
 
   async handle(request, url) {
     const path = url.pathname.slice(oauthPrefix.length);
+    if (path === "/mobile") {
+      if (request.headers.has("Origin") && request.headers.get("Origin") !== url.origin) return error("invalid_request", 403);
+      const grant = await this.verify("management", bearer(request));
+      if (!grant || grant.audience !== this.devices.publisher.audience(url) || grant.exp <= now()) return deny();
+      return this.devices.publisher.mobile(request, grant);
+    }
     if (path === "/authorize" && request.method === "GET") return this.authorize(url);
     if (request.method !== "POST") return error("invalid_request", 405);
     const payload = await readLimited(request, 8192);
@@ -95,10 +109,11 @@ export class ClientOAuth {
     if (path === "/register") {
       let data;
       try { data = JSON.parse(body); } catch { return error("invalid_client_metadata"); }
-      if (JSON.stringify(data?.redirect_uris) !== JSON.stringify([chatgptRedirect]) ||
-          (data.token_endpoint_auth_method && data.token_endpoint_auth_method !== "none")) return error("invalid_redirect_uri");
-      const client_id = await this.sign("registration", { id: nonce(), issuer: url.origin });
-      return json({ client_id, redirect_uris: [chatgptRedirect], token_endpoint_auth_method: "none",
+      const uris = data?.redirect_uris;
+      if (!Array.isArray(uris) || uris.length !== 1 || (uris[0] !== chatgptRedirect && !nativeRedirect(uris[0])) ||
+          (data.token_endpoint_auth_method != null && data.token_endpoint_auth_method !== "none")) return error("invalid_redirect_uri");
+      const client_id = await this.sign("registration", { id: nonce(), issuer: url.origin, redirect: uris[0] });
+      return json({ client_id, redirect_uris: uris, token_endpoint_auth_method: "none",
         response_types: ["code"], grant_types: ["authorization_code", "refresh_token"] }, 201);
     }
     const form = new URLSearchParams(body);
@@ -108,25 +123,30 @@ export class ClientOAuth {
     const browser = new RegExp("(?:^|;\\s*)" + cookie + "=([\\w-]{43})(?:;|$)").exec(request.headers.get("Cookie") ?? "")?.[1];
     const ticket = form.get("ticket");
     const flow = await this.verify(path === "/start" ? "consent" : "device", ticket);
-    if (!flow || !browser || flow.browser !== browser || flow.exp <= now() || flow.issuer !== url.origin) return page("<p>授权已过期，请从 ChatGPT 重新发起连接。</p>", null, 400);
+    if (!flow || !browser || flow.browser !== browser || flow.exp <= now() || flow.issuer !== url.origin ||
+        (flow.audience && flow.audience !== this.devices.publisher.audience(url))) {
+      return renderPage("授权已过期", "<p>请重新发起连接。</p>", 400);
+    }
+    const problem = (message, status) => page("<p>" + message + "</p>", null, status, flow.redirect);
     if (path === "/start") {
-      if (!this.use(flow.browser, flow.exp)) return page("<p>已经发起过这次授权，请从 ChatGPT 重新连接。</p>", null, 400);
+      if (!this.use(flow.browser, flow.exp)) return problem("已经发起过这次授权，请重新连接。", 400);
       const result = await this.devices.start(flow.browser, url, now());
       const started = await result.json();
-      if (!result.ok) return page("<p>暂时无法连接 GitHub，请从 ChatGPT 重新发起授权。</p>", null, result.status);
+      if (!result.ok) return problem("暂时无法连接 GitHub，请重新发起授权。", result.status);
       const next = await this.sign("device", { ...flow, device: started.device_code, userCode: started.user_code });
-      return this.approvalPage(started.user_code, next);
+      return this.approvalPage(started.user_code, next, false, flow.redirect);
     }
     const approved = await this.devices.poll(flow.device, flow.browser, now(), async () => json({ approved: true }));
     const result = await approved.json();
     if (!result.approved) {
-      if (["authorization_pending", "slow_down"].includes(result.error)) return this.approvalPage(flow.userCode, ticket, true);
-      return page("<p>管理员身份验证未通过，请从 ChatGPT 重新发起授权。</p>", null, 403);
+      if (["authorization_pending", "slow_down"].includes(result.error)) return this.approvalPage(flow.userCode, ticket, true, flow.redirect);
+      return problem("管理员身份验证未通过，请重新发起授权。", 403);
     }
     const code = await this.sign("code", {
       id: nonce(), client: flow.client, challenge: flow.challenge, resource: flow.resource, exp: now() + 90,
+      redirect: flow.redirect, audience: flow.audience,
     });
-    const redirect = new URL(chatgptRedirect);
+    const redirect = new URL(flow.redirect ?? chatgptRedirect);
     redirect.search = new URLSearchParams({ code, state: flow.state, iss: url.origin + oauthPrefix }).toString();
     return new Response(null, { status: 303, headers: {
       Location: redirect.href, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
@@ -134,8 +154,8 @@ export class ClientOAuth {
     } });
   }
 
-  approvalPage(userCode, ticket, pending = false) {
-    return page(githubCode(userCode, pending) + button("finish", ticket, "手动检查验证结果"), null);
+  approvalPage(userCode, ticket, pending, redirect) {
+    return page(githubCode(userCode, pending) + button("finish", ticket, "手动检查验证结果"), null, 200, redirect);
   }
 
   async authorize(url) {
@@ -146,12 +166,26 @@ export class ClientOAuth {
     const state = p.get("state");
     const resource = p.get("resource");
     const challenge = p.get("code_challenge");
-    if (p.get("response_type") !== "code" || p.get("redirect_uri") !== chatgptRedirect ||
+    // Only a loopback client may request management, explicitly, for the root MCP resource.
+    const redirect = registration.redirect ?? chatgptRedirect;
+    const native = nativeRedirect(redirect);
+    const manage = native && p.get("scope") === combined && resource === url.origin + "/mcp";
+    if (p.get("response_type") !== "code" || p.get("redirect_uri") !== redirect ||
         !state || state.length > 512 || p.get("code_challenge_method") !== "S256" ||
         !challengePattern.test(challenge ?? "") || !validResource(resource, url.origin) ||
-        (p.has("scope") && p.get("scope") !== scope)) return error("invalid_request");
+        (p.has("scope") && p.get("scope") !== scope && !manage)) return error("invalid_request");
     const browser = nonce(32);
-    const signed = await this.sign("consent", { browser, state, resource, challenge, client, issuer: url.origin, exp: now() + 600 });
+    const audience = manage ? this.devices.publisher.audience(url) : undefined;
+    const signed = await this.sign("consent", { browser, state, resource, challenge, client, issuer: url.origin,
+      redirect, audience, exp: now() + 600 });
+    if (native) {
+      const notice = "<p>本机应用将能调用 <code>" + esc(new URL(resource).pathname) +
+        "</code> 下的工具，包括设备允许的写入操作。</p>" +
+        (manage ? "<p>应用还将能查看、批准和拒绝新设备的发布请求。请仅授权你刚刚打开并信任的应用。</p>" : "") +
+        "<p>授权结果将返回 <code>" + esc(redirect) + "</code>。</p>";
+      return page(notice + button("start", signed, manage ? "同意管理设备并验证 GitHub 账号" : "同意并验证 GitHub 账号"),
+        browser, 200, redirect);
+    }
     return page("<p>授权后，ChatGPT 可以调用 <code>" + esc(new URL(resource).pathname) +
       "</code> 下挂载的工具。若设备允许写入，工具也可以修改资源。</p>" + button("start", signed, "验证 GitHub 账号"), browser);
   }
@@ -166,19 +200,24 @@ export class ClientOAuth {
     if (kind === "authorization_code") {
       const verifier = form.get("code_verifier");
       grant = await this.verify("code", form.get("code"));
-      if (!grant || form.get("redirect_uri") !== chatgptRedirect ||
+      const redirect = registration.redirect ?? chatgptRedirect;
+      if (!grant || form.get("redirect_uri") !== redirect || (grant.redirect ?? chatgptRedirect) !== redirect ||
           !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier ?? "") || await digest(verifier) !== grant.challenge) return error("invalid_grant");
     } else if (kind === "refresh_token") {
       grant = await this.verify("refresh", form.get("refresh_token"));
       resource ??= grant?.resource;
-      if (form.has("scope") && form.get("scope") !== scope) return error("invalid_scope");
+      if (form.has("scope") && form.get("scope") !== (grant?.audience ? combined : scope)) return error("invalid_scope");
     } else return error("unsupported_grant_type");
     if (!validResource(resource, url.origin)) return error("invalid_target");
+    const audience = grant?.audience;
     if (!grant || grant.client !== client || grant.resource !== resource || grant.exp <= now() ||
+        (audience && (!nativeRedirect(registration.redirect) || audience !== this.devices.publisher.audience(url))) ||
         !this.use(grant.id, grant.exp)) return error("invalid_grant");
-    return json({ token_type: "Bearer", scope, expires_in: accessTtl,
-      access_token: await this.sign("access", { resource, scope, exp: now() + accessTtl }),
-      refresh_token: await this.sign("refresh", { id: nonce(), client, resource, exp: now() + refreshTtl }),
+    const exp = now() + accessTtl;
+    return json({ token_type: "Bearer", scope: audience ? combined : scope, expires_in: accessTtl,
+      access_token: await this.sign("access", { resource, scope, exp }),
+      management_token: audience ? await this.sign("management", { id: nonce(), audience, exp }) : undefined,
+      refresh_token: await this.sign("refresh", { id: nonce(), client, resource, audience, exp: now() + refreshTtl }),
     });
   }
 }
