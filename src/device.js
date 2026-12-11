@@ -1,3 +1,4 @@
+import { Account } from "./account.js";
 import { Publisher } from "./publisher.js";
 import { json, nonce, now, readLimited, sign, verify } from "./auth.js";
 
@@ -146,13 +147,14 @@ export class Devices {
     const form = new URLSearchParams(new TextDecoder().decode(data));
     const client = form.get("client_id");
     const time = now();
+    const profile = new Account(this.sql,this.env);
     const resource = url.origin + "/tunnel/" + this.env.SSMCP_USER;
     const key = this.env.SSMCP_SIGNING_KEY;
 
     if (url.pathname === "/oauth/register") {
       return json({ client_id: await sign(key, "registration", { id: nonce(), exp: time + DEVICE_TTL }) }, 201);
     }
-    if (form.get("resource") !== resource || !client) return error("invalid_request");
+    if ((form.get("resource") !== resource && form.get("resource") !== url.origin + "/tunnel/" + profile.profile.account) || !client) return error("invalid_request");
     if (url.pathname === "/oauth/device") {
       const registered = await verify(key, "registration", client);
       if (!registered || registered.exp <= time || form.get("scope") !== "publish") return error("invalid_client");

@@ -1,3 +1,5 @@
+import { controls, clientScript, finishKey } from "./passkeys.js";
+import { Account } from "./account.js";
 import { escape as esc, githubCode, page as renderPage } from "./site.js";
 import { bearer, deny, json, nonce, now, readLimited, sign, verify } from "./auth.js";
 
@@ -37,6 +39,7 @@ export function metadata(url) {
       response_types_supported: ["code"], grant_types_supported: ["authorization_code", "refresh_token"],
       token_endpoint_auth_methods_supported: ["none"], code_challenge_methods_supported: ["S256"],
       scopes_supported: [scope, management], authorization_response_iss_parameter_supported: true,
+      ssmcp_account_management: true, ssmcp_passkeys: true,
       ssmcp_management_endpoint: issuer + "/mobile",
       ssmcp_completion_endpoint: issuer + "/complete",
     });
@@ -82,6 +85,7 @@ export class ClientOAuth {
     this.sql = sql;
     this.env = env;
     this.devices = devices;
+    this.account = new Account(sql, env);
     sql.exec("CREATE TABLE IF NOT EXISTS mcp_oauth_grants (id TEXT PRIMARY KEY, expires INTEGER)");
     sql.exec(`CREATE TABLE IF NOT EXISTS mcp_loopback (
       receipt TEXT PRIMARY KEY, ticket TEXT NOT NULL, expires INTEGER NOT NULL, code TEXT
@@ -97,17 +101,29 @@ export class ClientOAuth {
     return this.sql.exec("INSERT OR IGNORE INTO mcp_oauth_grants VALUES (?,?) RETURNING id", id, expires).toArray().length === 1;
   }
 
-  async handle(request, url) {
+  async activeAccess(request) {
+    const grant = await this.verify("access",bearer(request));
+    // Static MCP tokens have already been separately verified by the front Worker.
+    return !grant || this.account.active(grant.sid);
+  }
+
+  async handle(request, url, peers = async () => []) {
     const path = url.pathname.slice(oauthPrefix.length);
+    if (path === "/keys.js" && request.method === "GET") return clientScript();
     if (path === "/mobile") {
       if (request.headers.has("Origin") && request.headers.get("Origin") !== url.origin) return error("invalid_request", 403);
       const grant = await this.verify("management", bearer(request));
       if (!grant || grant.audience !== this.devices.publisher.audience(url) || grant.exp <= now()) return deny();
-      return this.devices.publisher.mobile(request, grant);
+      if (!this.account.active(grant.sid)) return deny();
+      if (url.searchParams.get("view")==="account") return this.account.handle(request,grant,peers);
+      if (request.method !== "GET") return this.devices.publisher.mobile(request, grant);
+      const result=await this.devices.publisher.mobile(request,grant);
+      if (!result.ok) return result;
+      return json({ ...await result.json(), ...this.account.profile });
     }
     if (path === "/authorize" && request.method === "GET") return this.authorize(url);
     if (request.method !== "POST") return error("invalid_request", 405);
-    const payload = await readLimited(request, 8192);
+    const payload = await readLimited(request, path === "/passkey" ? 32768 : 8192);
     if (!payload) return error("invalid_request", 413);
     const body = new TextDecoder().decode(payload);
     if (path === "/register") {
@@ -126,16 +142,21 @@ export class ClientOAuth {
       if (request.headers.has("Origin")) return error("invalid_request", 403);
       return this.complete(url, form);
     }
-    if (path !== "/start" && path !== "/finish") return new Response(null, { status: 404 });
+    if (path !== "/start" && path !== "/finish" && path !== "/passkey") return new Response(null, { status: 404 });
     if (request.headers.get("Origin") !== url.origin) return error("invalid_request", 403);
     const browser = new RegExp("(?:^|;\\s*)" + cookie + "=([\\w-]{43})(?:;|$)").exec(request.headers.get("Cookie") ?? "")?.[1];
     const ticket = form.get("ticket");
-    const flow = await this.verify(path === "/start" ? "consent" : "device", ticket);
+    const flow = await this.verify(path === "/finish" ? "device" : "consent", ticket);
     if (!flow || !browser || flow.browser !== browser || flow.exp <= now() || flow.issuer !== url.origin ||
         (flow.audience && flow.audience !== this.devices.publisher.audience(url))) {
       return renderPage("授权已过期", "<p>请重新发起连接。</p>", 400);
     }
     const problem = (message, status) => page("<p>" + message + "</p>", null, status, flow.redirect);
+    if (path === "/passkey") {
+      if (!nativeRedirect(flow.redirect) || !await finishKey(this.devices,url,false,browser,form)
+          || flow.exp <= now() || !this.use(flow.browser,flow.exp)) return problem("通行密钥验证失败，请重新登录。",403);
+      return this.redirectToApp(flow,url);
+    }
     if (path === "/start") {
       if (!this.use(flow.browser, flow.exp)) return problem("已经发起过这次授权，请重新连接。", 400);
       const result = await this.devices.start(flow.browser, url, now());
@@ -163,6 +184,10 @@ export class ClientOAuth {
       if (["authorization_pending", "slow_down"].includes(result.error)) return this.approvalPage(flow.userCode, ticket, true, flow.redirect);
       return problem("管理员身份验证未通过，请重新发起授权。", 403);
     }
+    return this.redirectToApp(flow,url);
+  }
+
+  async redirectToApp(flow,url) {
     const code = await this.issueCode(flow);
     const redirect = new URL(flow.redirect ?? chatgptRedirect);
     redirect.search = new URLSearchParams({ code, state: flow.state, iss: url.origin + oauthPrefix }).toString();
@@ -175,7 +200,7 @@ export class ClientOAuth {
   issueCode(flow) {
     return this.sign("code", {
       id: nonce(), client: flow.client, challenge: flow.challenge, resource: flow.resource, exp: now() + 90,
-      redirect: flow.redirect, audience: flow.audience,
+      redirect: flow.redirect, audience: flow.audience, account: flow.account,
     });
   }
 
@@ -235,13 +260,18 @@ export class ClientOAuth {
     const browser = nonce(32);
     const audience = manage ? this.devices.publisher.audience(url) : undefined;
     const signed = await this.sign("consent", { browser, state, resource, challenge, client, issuer: url.origin,
-      redirect, audience, loopback, exp: now() + 600 });
+      redirect, audience, account: manage && p.get("ssmcp_account")==="1", loopback, exp: now() + 600 });
     if (native) {
       const notice = "<p>本机应用将能调用 <code>" + esc(new URL(resource).pathname) +
         "</code> 下的工具，包括设备允许的写入操作。</p>" +
         (manage ? "<p>应用还将能查看、批准和拒绝新设备的发布请求。请仅授权你刚刚打开并信任的应用。</p>" : "") +
         "<p>授权结果将返回 <code>" + esc(redirect) + "</code>。</p>";
-      return page(notice + button("start", signed, manage ? "同意管理设备并验证 GitHub 账号" : "同意并验证 GitHub 账号"),
+      const extra = manage && p.get("ssmcp_account")==="1"
+        ? "<p>还允许管理连接名、会话和服务器公告。仅在你信任此应用时继续。</p>" : "";
+      const keys = await controls(this.devices,url,false,browser,signed);
+      const setup = !keys && p.get("ssmcp_passkey")==="1"
+        ? '<p>此中继还没有通行密钥。请先用 GitHub 登录，再从「管理通行密钥」添加。</p>' : "";
+      return page(notice + extra + keys + setup + button("start", signed, manage ? "同意管理设备并验证 GitHub 账号" : "同意并验证 GitHub 账号"),
         browser, 200, redirect);
     }
     return page("<p>授权后，ChatGPT 可以调用 <code>" + esc(new URL(resource).pathname) +
@@ -272,10 +302,13 @@ export class ClientOAuth {
         (audience && (!nativeRedirect(registration.redirect) || audience !== this.devices.publisher.audience(url))) ||
         !this.use(grant.id, grant.exp)) return error("invalid_grant");
     const exp = now() + accessTtl;
+    const sid = this.account.session(grant,now()+refreshTtl);
+    if (!sid) return error("invalid_grant");
+    const account = !!grant.account;
     return json({ token_type: "Bearer", scope: audience ? combined : scope, expires_in: accessTtl,
-      access_token: await this.sign("access", { resource, scope, exp }),
-      management_token: audience ? await this.sign("management", { id: nonce(), audience, exp }) : undefined,
-      refresh_token: await this.sign("refresh", { id: nonce(), client, resource, audience, exp: now() + refreshTtl }),
+      access_token: await this.sign("access", { resource, scope, exp, sid }),
+      management_token: audience ? await this.sign("management", { id: nonce(), audience, exp, sid, account }) : undefined,
+      refresh_token: await this.sign("refresh", { id: nonce(), client, resource, audience, sid, account, exp: now() + refreshTtl }),
     });
   }
 }

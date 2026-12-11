@@ -1,3 +1,4 @@
+import { controls, clearKeys, finishKey } from "./passkeys.js";
 import { json, nonce, now, readLimited, sign, verify } from "./auth.js";
 import { context, contextPath } from "./context.js";
 import { revision } from "./receiver-revision.js";
@@ -24,7 +25,7 @@ const challenge = (code, pending, setCookie) => page("验证管理员身份",
 const redirect = value => new Response(null, { status: 303,
   headers: { Location: adminPath, "Set-Cookie": value, "Cache-Control": "no-store" } });
 
-function dashboard(peers) {
+function dashboard(peers, keys) {
   const devices = new Map();
   for (const { name, busy } of peers) {
     const status = devices.get(name) ?? { active: 0, total: 0 };
@@ -38,6 +39,8 @@ function dashboard(peers) {
   }).join("");
   return page("中继管理", `<p>个人中继 · 免费 · <a href="${contextPath}">指引与技能</a> · <a href="${adminPath}">刷新</a></p>
 <h2>在线设备 · ${devices.size}</h2>${rows ? `<dl class="devices">${rows}</dl>` : "<p>目前没有设备连接。</p>"}
+${keys}
+<details><summary>移除通行密钥</summary>${button("clear-keys", "确认移除全部通行密钥")}</details>
 ${button("logout", "退出管理")}`);
 }
 
@@ -55,15 +58,21 @@ export async function admin(request, url, devices, peers, guides) {
   }
   if (request.method === "GET") {
     if (!active) return login();
-    if (state.phase === "owner") return dashboard(await peers());
+    if (state.phase === "owner") return dashboard(await peers(), await controls(devices, url, true, state.id));
     if (state.phase === "verify") return challenge(state.code, false);
     return login();
   }
   if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "GET, POST" } });
   if (request.headers.get("Origin") !== url.origin) return denied();
-  const data = await readLimited(request, 1024);
+  const data = await readLimited(request, 32768);
   if (!data) return new Response(null, { status: 413 });
   const action = new URLSearchParams(new TextDecoder().decode(data)).get("action");
+  if (action === "passkey" || action === "clear-keys") {
+    if (!active || state.phase !== "owner") return denied();
+    if (action === "clear-keys") clearKeys(devices, url);
+    else if (!await finishKey(devices,url,true,state.id,new URLSearchParams(new TextDecoder().decode(data)))) return denied();
+    return new Response(null, {status:303,headers:{"Location":adminPath, "Cache-Control":"no-store"}});
+  }
   if (action === "logout") return redirect(cookie("", 0));
   if (action === "login") {
     const client = "admin-" + nonce();

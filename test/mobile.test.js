@@ -41,9 +41,9 @@ function fixture(t) {
     redirect_uri: redirect, response_type: "code", state: "state-test", code_challenge_method: "S256",
     code_challenge: createHash("sha256").update(code_verifier).digest("base64url"), resource, scope, ...changes,
   }));
-  async function login(requested = scope) {
+  async function login(requested = scope, account = false) {
     const { client_id } = await (await register(redirect)).json();
-    const consent = await authorize({ client_id, scope: requested });
+    const consent = await authorize({ client_id, scope: requested, ...(account ? {ssmcp_account:"1"} : {}) });
     assert.equal(consent.status, 200);
     const headers = { Origin: origin, Cookie: consent.headers.get("Set-Cookie").split(";")[0] };
     const ticket = html => html.match(/name="ticket" value="([^"]+)"/)[1];
@@ -233,4 +233,93 @@ test("no approval on a different GitHub owner, slow_down or device expiry", asyn
     ? Response.json({ access_token: "synthetic", token_type: "bearer" }) : Response.json({ id: 12345 }));
   assert.equal((await check()).status, 403);
   assert.equal((await check()).status, 410);
+});
+
+test("separate consent for account, relay notice, name and session controls", async t => {
+  const { oauth, login, post, mobile } = fixture(t);
+  const fetchAccount = (grant, body) => {
+    const url = new URL("/client-oauth/mobile?view=account", origin);
+    const headers = { Authorization: "Bearer " + grant.management_token, "Content-Type": "application/json" };
+    return oauth.handle(new Request(url,{headers,method:body?"POST":"GET",body:JSON.stringify(body)}),url,
+      async () => [{name:"pc"},{name:"pc"},{name:"phone"}]);
+  };
+  const old = await login();
+  assert.equal((await fetchAccount(old)).status,403);
+  const admin = await login(scope,true);
+  const panel = await (await fetchAccount(admin)).json();
+  assert.equal(panel.account,env.SSMCP_USER);
+  assert.equal(panel.devices.length,2);
+  assert.equal(panel.sessions.length,2);
+  assert.equal((await fetchAccount(admin,{action:"announcement",text:"Relay notice"})).status,200);
+  assert.equal((await fetchAccount(admin,{action:"rename",username:"root"})).status,400);
+  assert.equal((await fetchAccount(admin,{action:"rename",username:"new-name"})).status,200);
+  assert.equal(oauth.account.accepts("new-name"),true);
+  assert.equal(oauth.account.accepts("owner"),true);
+  const inbox = await (await mobile(admin.management_token)).json();
+  assert.equal(inbox.account,"new-name");
+  assert.equal(inbox.announcement,"Relay notice");
+  assert.equal((await fetchAccount(admin,{action:"revoke",id:panel.sessions.find(s=>s.current).id})).status,400);
+  assert.equal((await fetchAccount(admin,{action:"revoke",id:panel.sessions.find(s=>!s.current).id})).status,200);
+  assert.equal((await mobile(old.management_token)).status,401);
+  assert.equal(await oauth.activeAccess(new Request(origin,{headers:{Authorization:"Bearer "+old.access_token}})),false);
+  assert.equal((await post("token",{client_id:old.client_id,refresh_token:old.refresh_token,grant_type:"refresh_token"})).status,400);
+  const updated=await (await post("token",{client_id:admin.client_id,refresh_token:admin.refresh_token,grant_type:"refresh_token"})).json();
+  assert.equal((await fetchAccount(updated)).status,200);
+  assert.equal((await fetchAccount(updated,{action:"ban",subject:"42"})).status,403);
+});
+
+test("passkey enrollment requests user verification and binds the challenge to the owner session",async t=>{
+  const {devices,oauth}=fixture(t);
+  const { controls, finishKey, clientScript }=await import("../src/passkeys.js");
+  const url=new URL("/account/admin", origin);
+  const html=await controls(devices,url,true,"unit-test-admin");
+  assert.match(html,/userVerification&quot;:&quot;required/);
+  assert.match(html,/ssmcp\.example\.com/);
+  assert.equal(await controls(devices,url,false,"unit-test-browser"),"");
+  const proof=html.match(/name="proof" value="([^"]+)"/)[1];
+  const data=new URLSearchParams({proof,assertion:"{}"});
+  assert.equal(await finishKey(devices,url,true,"other",data),false);
+  assert.equal(await finishKey(devices,url,true,"unit-test-admin",data),false);
+  const script=await clientScript().text();
+  assert.match(script,/PublicKeyCredential/);
+  assert.equal((await oauth.handle(new Request(url),url)).status,405);
+});
+
+test("a test authenticator enrolls with user verification and signs in through the native callback",async t=>{
+  const { devices,register,authorize,post }=fixture(t);
+  const { controls,finishKey,clearKeys }=await import("../src/passkeys.js");
+  const { isoCBOR }=await import("@simplewebauthn/server/helpers");
+  const { randomBytes,generateKeyPairSync,sign }=await import("node:crypto");
+  const url=new URL("/account/admin",origin);
+  const b64=bytes=>Buffer.from(bytes).toString("base64url");
+  const hash=data=>createHash("sha256").update(data).digest();
+  const rp=hash(url.hostname);
+  const get=(html,field)=>html.match(new RegExp('name="'+field+'" value="([^"]*)"'))[1];
+  const data=(html,type)=>Buffer.from(JSON.stringify({type,origin,challenge:JSON.parse(
+    html.match(/data-options="([^"]+)"/)[1].replaceAll("&quot;",'"')).challenge}));
+  const { publicKey,privateKey }=generateKeyPairSync("ec",{namedCurve:"prime256v1"});
+  const jwk=publicKey.export({format:"jwk"});
+  const key=isoCBOR.encode(new Map([[1,2],[3,-7],[-1,1],[-2,Uint8Array.from(Buffer.from(jwk.x,"base64url"))],[-3,Uint8Array.from(Buffer.from(jwk.y,"base64url"))]]));
+  const id=randomBytes(32),header={id:b64(id),rawId:b64(id),type:"public-key",clientExtensionResults:{}};
+  const page=await controls(devices,url,true,"enrollment");
+  const authData=Buffer.concat([rp,Buffer.from([69,0,0,0,0]),Buffer.alloc(16),Buffer.from([0,32]),id,key]);
+  const attestationObject=isoCBOR.encode(new Map([["fmt","none"],["attStmt",new Map()],["authData",Uint8Array.from(authData)]]));
+  const create={...header,response:{clientDataJSON:b64(data(page,"webauthn.create")),attestationObject:b64(attestationObject),transports:["internal"]}};
+  const req=new URLSearchParams({proof:get(page,"proof"),assertion:JSON.stringify(create)});
+  assert.equal(await finishKey(devices,url,true,"enrollment",req),true);
+  const {client_id}=await (await register(redirect)).json();
+  const response=await authorize({client_id,ssmcp_passkey:"1",ssmcp_account:"1"});
+  const html=await response.text();
+  const clientData=data(html,"webauthn.get");
+  const flags=Buffer.concat([rp,Buffer.from([5,0,0,0,1])]);
+  const signature=sign("sha256",Buffer.concat([flags,hash(clientData)]),privateKey);
+  const proof={...header,response:{clientDataJSON:b64(clientData),authenticatorData:b64(flags),signature:b64(signature)}};
+  const login=await post("passkey",{ticket:get(html,"ticket"),proof:get(html,"proof"),assertion:JSON.stringify(proof)},
+    {Origin:origin,Cookie:response.headers.get("Set-Cookie").split(";")[0]});
+  assert.equal(login.status,303);
+  const cb=new URL(login.headers.get("Location"));
+  assert.equal(cb.origin+cb.pathname,redirect);
+  assert.ok(cb.searchParams.get("code"));
+  clearKeys(devices,url);
+  assert.equal(await controls(devices,url,false,"no-key"),"");
 });
