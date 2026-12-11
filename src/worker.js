@@ -4,7 +4,7 @@ import { Devices, discovery, publisherPurpose } from "./device.js";
 import { allowMcp, ClientOAuth, denyMcp, metadata, oauthPrefix } from "./client-oauth.js";
 import { Exchange, requestBytes, retryable } from "./http-tunnel.js";
 import { contextPath } from "./context.js";
-import { admin, adminPath, relayInfo } from "./admin.js";
+import { admin, adminPath, relayInfo, signedInWebOwner } from "./admin.js";
 import { site } from "./site.js";
 import { Root, modern } from "./root.js";
 import { peerPath } from "./federation.js";
@@ -47,7 +47,9 @@ export default {
     if (!ready) return new Response("Configure the Worker secrets first.\n", { status: 503 });
 
     if (path === "/oauth/relay/v1" && request.method === "GET") return relayInfo(url);
-    const page = site(request, url, env.SSMCP_USER);
+    const webOwner = (path === "/" || path === "/guide") && (request.method === "GET" || request.method === "HEAD")
+      ? await signedInWebOwner(request, url, env) : null;
+    const page = site(request, url, env.SSMCP_USER, webOwner);
     if (page) return page;
     if (path.startsWith("/.well-known/oauth-protected-resource/tunnel/") && request.method === "GET")
       return env.RELAY.getByName("instance").fetch(request);

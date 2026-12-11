@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { githubCode, site } from "../src/site.js";
 
-function visit(path, method = "GET") {
+function visit(path, method = "GET", webOwner = null) {
   const url = new URL(path, "https://relay.example.org");
-  return site(new Request(url, { method }), url, "alice");
+  return site(new Request(url, { method }), url, "alice", webOwner);
 }
 
 test("personal relay uses the current host and root MCP endpoint", async () => {
@@ -41,4 +41,18 @@ test("site assets are local and unrelated requests pass through", () => {
   assert.match(visit("/copy.js").headers.get("Content-Type"), /^text\/javascript/);
   assert.equal(visit("/", "POST"), null);
   for (const path of ["/oauth/verify", "/mcp", "/healthz", "/tunnel/alice"]) assert.equal(visit(path), null);
+});
+
+test("home offers account sign-in and shows only a verified, escaped web owner", async () => {
+  const anonymous = await visit("/").text();
+  assert.match(anonymous, /网页未登录/);
+  assert.match(anonymous, /登录账号/);
+  assert.match(anonymous, /account\/admin#passkeys/);
+  assert.doesNotMatch(anonymous, /已登录：/);
+  const page = visit("/", "GET", "<owner>");
+  assert.equal(page.headers.get("Cache-Control"), "no-store");
+  const signedIn = await page.text();
+  assert.match(signedIn, /已登录：<strong>&lt;owner&gt;<\/strong>/);
+  assert.match(signedIn, /管理通行密钥/);
+  assert.doesNotMatch(signedIn, /网页未登录|<owner>/);
 });

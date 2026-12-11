@@ -197,7 +197,7 @@ export const deviceForm = `<form action="/oauth/verify" method="get">
 <div class="entry"><input id="device-code" name="user_code" placeholder="XXXX-XXXX" maxlength="9" required
   autocapitalize="characters" autocomplete="off" spellcheck="false"><button>继续</button></div></form>`;
 
-export function page(title, body, status = 200, setCookie, redirect = "") {
+export function page(title, body, status = 200, setCookie, redirect = "", webOwner = null) {
   return new Response(`<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -214,7 +214,7 @@ export function page(title, body, status = 200, setCookie, redirect = "") {
       <a href="/guide">使用指南</a>
       <a href="https://github.com/LIghtJUNction/ssmcp-worker">GitHub</a>
       <a href="/oauth/verify">设备授权</a>
-      <a href="/account/admin">管理</a>
+      <a href="/account/admin">${webOwner ? "账号管理" : "登录 / 账号"}</a>
     </nav>
   </header>
   <main>${title ? "<h1>" + escape(title) + "</h1>" : ""}${body}</main>
@@ -229,7 +229,7 @@ export function page(title, body, status = 200, setCookie, redirect = "") {
   });
 }
 
-export function site(request, url, user) {
+export function site(request, url, user, webOwner = null) {
   if (request.method !== "GET" && request.method !== "HEAD") return null;
   const endpoint = url.origin + "/mcp";
   switch (url.pathname) {
@@ -247,8 +247,14 @@ export function site(request, url, user) {
         <h1>把自己的设备<br>接到同一个入口</h1>
         <p class="intro">在电脑和手机上<a href="/guide">启动 SSMCP</a>，再将下面的地址填入 MCP 客户端，就能访问各台设备上挂载的文件、工具和服务。</p>
         ${snippet(endpoint)}
+        <section aria-label="网页账号"><h2>账号与通行密钥</h2>
+        ${webOwner ? `<p>已登录：<strong>${escape(webOwner)}</strong></p>
+        <p><a href="/account/admin">账号管理</a> · <a href="/account/admin#passkeys">管理通行密钥</a></p>`
+        : `<p>网页未登录。Android 和 MCP 客户端的登录不会自动登录这个网页。</p>
+        <p><a href="/account/admin">登录账号</a> · <a href="/account/admin#passkeys">绑定通行密钥</a></p>`}
+        </section>
         <section><h2>连接新设备</h2>${deviceForm}</section>
-      </article>`);
+      </article>`, 200, undefined, "", webOwner);
     case "/guide":
       return page("使用指南", `<h2>在设备上启动 SSMCP</h2>
         <p><a href="https://github.com/LIghtJUNction/ssmcp/releases">安装 SSMCP</a>，配置要发布的资源。每台设备用不同的 <code>publisher_name</code>，例如 <code>light</code>。</p>
@@ -261,7 +267,7 @@ export function site(request, url, user) {
         <h2>查看挂载资源</h2>
         <p>用 MCP 客户端的 <code>shell</code> 工具列出在线设备，再查看其中一台的挂载目录。将 <code>light</code> 换成实际设备名。</p>
         ${snippet("ls /_hosts")}
-        ${snippet("ls /_hosts/light")}`);
+        ${snippet("ls /_hosts/light")}`, 200, undefined, "", webOwner);
     default:
       return null;
   }

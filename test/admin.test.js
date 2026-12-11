@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { admin, adminPath, relayInfo } from "../src/admin.js";
+import { admin, adminPath, relayInfo, signedInWebOwner } from "../src/admin.js";
 import { revision } from "../src/receiver-revision.js";
 import { Devices } from "../src/device.js";
 
@@ -75,10 +75,20 @@ test("only a GitHub owner login opens the short-lived device view", async t => {
   assert.equal((await visit(approval, "finish")).status, 403);
   assert.equal(reads, 0);
   const session = cookie(accepted);
+  const home = new URL("/", url);
+  const who = (value, target=home) => signedInWebOwner(new Request(target, {headers: {Cookie: value}}), target, devices.env);
+  assert.equal(await who(session), "owner");
+  assert.equal(await who(""), null);
+  assert.equal(await who(approval), null);
+  assert.equal(await who(session + "x"), null);
+  assert.equal(await who(session + "; " + session), null);
+  assert.equal(await who(session, new URL("https://elsewhere.example.org/")), null);
   const view = await visit(session);
   assert.equal(view.status, 200);
   assert.equal(view.headers.get("Cache-Control"), "no-store");
   const html = await view.text();
+  assert.match(html, /已登录：<strong>owner/);
+  assert.match(html, /id="passkeys"/);
   assert.match(html, /在线设备 · 2/);
   assert.match(html, /phone<\/dt><dd>1 \/ 2 个通道使用中/);
   assert.match(html, /light<\/dt><dd>0 \/ 1 个通道使用中/);
@@ -90,5 +100,6 @@ test("only a GitHub owner login opens the short-lived device view", async t => {
   const future = Date.now() + 601000;
   t.mock.method(Date, "now", () => future);
   assert.equal((await visit(session)).status, 401);
+  assert.equal(await who(session), null);
   assert.equal(reads, 1);
 });

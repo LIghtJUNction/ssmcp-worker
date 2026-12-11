@@ -30,6 +30,10 @@ ${form(localCode, ticket, [["finish", "手动检查验证结果"]])}
 
 // GitHub authenticates the browser. Only the operator's subsequent local
 // decision can release a grant to the device holding the polling secret.
+export function publisherAudience(env, url) {
+  return [url.origin, env.GITHUB_OWNER_ID, env.GITHUB_CLIENT_ID, env.SSMCP_USER].join("/");
+}
+
 export class Publisher {
   constructor(sql, env, github) {
     this.sql = sql;
@@ -44,7 +48,7 @@ export class Publisher {
   }
 
   audience(url) {
-    return [url.origin, this.env.GITHUB_OWNER_ID, this.env.GITHUB_CLIENT_ID, this.env.SSMCP_USER].join("/");
+    return publisherAudience(this.env, url);
   }
 
   create(client, url, name) {
