@@ -1,3 +1,4 @@
+import { terminalResult } from "./terminal.js";
 import { AgentFiles, instructions } from "./agents.js";
 import { Federation } from "./federation.js";
 import { json, nonce, now, readLimited } from "./auth.js";
@@ -134,7 +135,7 @@ export class Root {
       else if (rpc.method === "tools/list") response = json({ jsonrpc: "2.0", id: rpc.id, result: { tools: [this.tool] } });
       else if (rpc.method === "tools/call" && rpc.params?.name === "shell") {
         const result = await this.shell(state, rpc.params.arguments, peers, send, audience, new URL(request.url).origin);
-        response = json({ jsonrpc: "2.0", id: rpc.id, result });
+        response = json({ jsonrpc: "2.0", id: rpc.id, result: terminalResult(rpc.params, result) });
       } else return json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "Only the filesystem shell is exposed" } });
       this.sql.exec("UPDATE root_sessions SET state=?,expires=? WHERE id=?", JSON.stringify(state), now()+3600, id);
       return response;
@@ -173,7 +174,8 @@ export class Root {
     // survives the request, even if initialization fails or a link is evicted.
     const state = { ...shellState(peers()), opened: [] };
     try {
-      return complete(await this.shell(state, params.arguments, peers, send, audience, origin));
+      const result = await this.shell(state, params.arguments, peers, send, audience, origin);
+      return complete(terminalResult(params, result));
     } finally {
       await closeLinks(state.opened, send);
     }

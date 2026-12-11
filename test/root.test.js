@@ -1,3 +1,4 @@
+import { terminalResult } from "../src/terminal.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -304,4 +305,39 @@ test("modern publishers can serve an ordinary call in a single exchange", async 
   assert.deepEqual(publisher.messages.map(([name]) => name), [
     "initialize", "notifications/initialized", "tools/call", "DELETE"
   ]);
+});
+
+test("terminal requests get only lines, without changing subsequent listing calls", async t => {
+  const { modern, devices, request, open, shell } = await setup(t);
+  devices.push({ name: "light", session: "1" }, { name: "phone", session: "2" });
+  const params = { name: "shell", arguments: { command: "ls /_hosts" }, _meta: { "ssmcp.dev/terminal": "text" } };
+  const check = result => {
+    assert.equal(result.structuredContent, undefined);
+    assert.deepEqual(result.content, [{ type: "text", text: "light/\nphone/" }]);
+  };
+  const modernReply = await (await modern("tools/call", params)).json();
+  assert.equal(modernReply.result.resultType, "complete");
+  check(modernReply.result);
+  await open();
+  check((await (await request("tools/call", params, 3)).json()).result);
+  assert.deepEqual((await shell("ls /_hosts")).structuredContent.entries.map(e => e.name), ["light", "phone"]);
+});
+
+test("terminal preserves raw streams, errors and arbitrary JSON", () => {
+  const params = { name: "shell", arguments: { command: "ls" }, _meta: { "ssmcp.dev/terminal": "text" } };
+  const render = (structuredContent, extra = {}) => terminalResult(params, { structuredContent, ...extra }).content[0].text;
+  assert.equal(render({ entries: [] }), "");
+  assert.equal(render({ entries: [{ name: "a\nb" }, { name: "文 档", kind: "directory" }] }), "a\\nb\n文 档/");
+  const json = '{"entries":[]}';
+  assert.equal(render({ exitCode: 0, stdout: json, stderr: "" }), json);
+  assert.equal(render({ exitCode: 2, stdout: "out\n", stderr: "err\n" }, { isError: true }), "out\nerr\n[exit 2]");
+  const error = { isError: true, structuredContent: { error_code: 1 }, content: [{ type: "text", text: "offline" }] };
+  assert.equal(terminalResult(params, error), error);
+  params.arguments = { command: "read /a" };
+  assert.equal(render({ path: "/a", text: json }), json);
+  params.arguments = { command: "pwd" };
+  assert.equal(render({ root: "/", cwd: "/home" }), "/home");
+  params.arguments = { command: "ls", interpreter: "/bin/bash" };
+  const custom = { structuredContent: { entries: [] }, content: [{ type: "text", text: json }] };
+  assert.equal(terminalResult(params, custom), custom);
 });
