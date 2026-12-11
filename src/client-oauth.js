@@ -1,7 +1,7 @@
 import { controls, clientScript, finishKey } from "./passkeys.js";
 import { Account } from "./account.js";
 import { escape as esc, githubCode, page as renderPage } from "./site.js";
-import { bearer, deny, json, nonce, now, readLimited, sign, verify } from "./auth.js";
+import { bearer, deny, json, matches, nonce, now, readLimited, sign, verify } from "./auth.js";
 
 export const oauthPrefix = "/client-oauth";
 export const resourcePrefix = "/.well-known/oauth-protected-resource";
@@ -105,6 +105,18 @@ export class ClientOAuth {
     const grant = await this.verify("access",bearer(request));
     // Static MCP tokens have already been separately verified by the front Worker.
     return !grant || this.account.active(grant.sid);
+  }
+
+  async filePrincipal(request) {
+    const token = bearer(request);
+    if (await matches(token, this.env.SSMCP_MCP_TOKEN)) return "static:" + token;
+    const grant = await this.verify("access", token);
+    const url = new URL(request.url);
+    if (!grant || !(grant.exp > now()) || grant.resource !== url.origin + url.pathname ||
+        grant.scope !== scope || !this.account.active(grant.sid)) return null;
+    // Refresh rotates the bearer while retaining this revocable authorization.
+    // Legacy grants without a session must remain isolated by their own bearer.
+    return typeof grant.sid === "string" && grant.sid ? "oauth:" + grant.sid : "legacy:" + token;
   }
 
   async handle(request, url, peers = async () => []) {

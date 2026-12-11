@@ -141,7 +141,7 @@ export class Relay extends DurableObject {
           const internal = new Request(request.url, { signal: method === "DELETE" ? undefined : request.signal, method, headers });
           const body = rpc ? new TextEncoder().encode(JSON.stringify(rpc)) : new Uint8Array();
           return this.exchange(socket, internal, "/_/fs", body, id);
-        }, this.devices.publisher.audience(url), this.fileContext(request, epoch, peers));
+        }, this.devices.publisher.audience(url), await this.fileContext(request, epoch, peers));
       }
       return await this.forward(request, url);
     } finally {
@@ -154,11 +154,13 @@ export class Relay extends DurableObject {
     return this.epoch;
   }
 
-  fileContext(request, epoch, peers) {
+  async fileContext(request, epoch, peers) {
     const url = new URL(request.url);
     const token = bearer(request);
+    const principal = await this.clientOAuth.filePrincipal(request);
+    if (!principal) return null;
     return {
-      owner: createHash("sha256").update(epoch + "\0" + url.origin + "\0" + token).digest("hex"),
+      owner: createHash("sha256").update(epoch + "\0" + url.origin + "\0" + principal).digest("hex"),
       peers,
       waitUntil: promise => this.ctx.waitUntil(promise),
       send: async (peer, method, path, body, headers, signal) => {
