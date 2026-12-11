@@ -15,12 +15,20 @@ async function setup(t, env = {}) {
   }};
   const devices = [];
   const calls = [];
-  const send = async (peer, rpc, id, method) => {
+  const publisher = { version: "2025-11-25", ready: 202, messages: [] };
+  const send = async (peer, rpc, id, method, version) => {
+    publisher.messages.push([rpc?.method ?? method, version]);
     if (method === "DELETE") return new Response(null);
-    if (rpc.method === "initialize") return Response.json({ id: 1, result: { protocolVersion: "2025-11-25" } },
+    if (rpc.method === "initialize") return Response.json({ id: 1, result: { protocolVersion: publisher.version } },
       { headers: { "mcp-session-id": "channel-" + peer.name } });
+    if (version === "2026-07-28") {
+      assert.equal(id, undefined);
+      assert.equal(rpc.params._meta["io.modelcontextprotocol/protocolVersion"], version);
+      assert.deepEqual(rpc.params._meta["io.modelcontextprotocol/clientCapabilities"], {});
+      return Response.json({ id: rpc.id, result: { resultType: "complete", content: [{ type: "text", text: "ok" }] } });
+    }
     assert.equal(id, "channel-" + peer.name);
-    if (rpc.method === "notifications/initialized") return new Response(null, { status: 202 });
+    if (rpc.method === "notifications/initialized") return new Response(null, { status: publisher.ready });
     calls.push([peer.name, rpc.params.arguments.command]);
     if (rpc.params.arguments.command === 'read {"path":"/SKILLS.md"}') {
       return Response.json({ id: rpc.id, result: { content: [{ type: "text", text: "manual" }],
@@ -46,8 +54,97 @@ async function setup(t, env = {}) {
   };
   const shell = async (command, extra = {}) => (await (await request("tools/call",
     { name: "shell", arguments: { command, ...extra } }, 2)).json()).result;
-  return { devices, calls, request, open, shell };
+  const modern = (method, params = {}, overrides = {}) => {
+    const http = new Headers({ ...headers, "mcp-protocol-version": "2026-07-28", "mcp-method": method });
+    if (params.name) http.set("mcp-name", params.name);
+    for (const [key, value] of Object.entries(overrides)) {
+      if (value === null) http.delete(key);
+      else http.set(key, value);
+    }
+    const _meta = { "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientCapabilities": {}, ...params._meta };
+    return root.handle(new Request("https://relay.test/mcp", { method: "POST", headers: http,
+      body: JSON.stringify({ jsonrpc: "2.0", id: "rpc", method, params: { ...params, _meta } }),
+    }), "A", () => devices, send);
+  };
+  return { devices, calls, request, open, shell, modern, publisher };
 }
+
+test("modern discovery and direct listing need no initialization or session", async t => {
+  const { modern, publisher } = await setup(t);
+  for (const method of ["tools/list", "server/discover"]) {
+    const response = await modern(method);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.has("mcp-session-id"), false);
+    const { id, result } = await response.json();
+    assert.equal(id, "rpc");
+    assert.equal(result.resultType, "complete");
+    assert.equal(result._meta["io.modelcontextprotocol/serverInfo"].name, "ssmcpd");
+    assert.equal(result.cacheScope, "private");
+    assert.equal(result.ttlMs, 0);
+    if (method === "tools/list") assert.deepEqual(result.tools.map(tool => tool.name), ["shell"]);
+    else {
+      assert.deepEqual(result.capabilities, { tools: {} });
+      assert.deepEqual(result.supportedVersions, ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"]);
+    }
+  }
+  assert.deepEqual(publisher.messages, []);
+});
+
+test("modern protocol and header errors are rejected before dispatch", async t => {
+  const { modern, devices, publisher } = await setup(t);
+  devices.push({ name: "light", session: "l" });
+  const tool = { name: "shell", arguments: { command: "ls /bin" } };
+  for (const header of [{ "mcp-method": "tools/list" }, { "mcp-method": null }, { "mcp-name": null },
+    { "mcp-name": "other" }, { "mcp-name": "=?base64?!!!?=" }, { "mcp-protocol-version": null },
+    { "mcp-protocol-version": "2025-11-25" }]) {
+    const response = await modern("tools/call", tool, header);
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, -32020);
+  }
+  const missing = await modern("tools/call", { ...tool, _meta: { "io.modelcontextprotocol/clientCapabilities": undefined } });
+  assert.equal(missing.status, 400);
+  assert.equal((await missing.json()).error.code, -32602);
+  const future = await modern("tools/call", { ...tool, _meta: { "io.modelcontextprotocol/protocolVersion": "future" } },
+    { "mcp-protocol-version": "future" });
+  assert.equal(future.status, 400);
+  const { error } = await future.json();
+  assert.equal(error.code, -32022);
+  assert.equal(error.data.requested, "future");
+  assert.equal(error.data.supported[0], "2026-07-28");
+  const ping = await modern("ping");
+  assert.equal(ping.status, 404);
+  assert.equal((await ping.json()).error.code, -32601);
+  assert.deepEqual(publisher.messages, []);
+});
+
+test("modern shell scopes publisher sessions to one program and honors the negotiated legacy version", async t => {
+  const { modern, devices, calls, publisher, open, request } = await setup(t);
+  devices.push({ name: "light", session: "l" }, { name: "phone", session: "p" });
+  publisher.version = "2025-06-18";
+  await open(); // A stale client session header must not select the stateful path.
+  const call = async command => {
+    const response = await modern("tools/call", { name: "shell", arguments: { command } },
+      { "mcp-name": "=?base64?c2hlbGw=?=" });
+    assert.equal(response.headers.has("mcp-session-id"), false);
+    const { result } = await response.json();
+    assert.equal(result.resultType, "complete");
+    return result;
+  };
+  await call("chroot /bin");
+  assert.deepEqual(publisher.messages, [["initialize", "2025-11-25"], ["notifications/initialized", "2025-06-18"],
+    ["tools/call", "2025-06-18"], ["DELETE", "2025-06-18"]]);
+  publisher.messages.length = 0;
+  await call("ls /_hosts/phone/bin && stat /_hosts/phone/bin");
+  assert.deepEqual(calls.slice(-2), [["phone", "ls /bin"], ["phone", "stat /bin"]]);
+  assert.deepEqual(publisher.messages.map(([method]) => method),
+    ["initialize", "notifications/initialized", "tools/call", "tools/call", "DELETE"]);
+  assert.equal((await request("ping", {}, 3)).status, 200);
+  publisher.messages.length = 0;
+  publisher.ready = 503;
+  assert.equal((await call("ls /bin")).isError, true);
+  assert.deepEqual(publisher.messages.map(([method]) => method), ["initialize", "notifications/initialized", "DELETE"]);
+});
 
 test("single MCP session follows live device membership, deduplicates channels and preserves paths", async t => {
   const { devices, calls, request, open, shell } = await setup(t);
@@ -156,4 +253,19 @@ test("malformed guide settings do not prevent authorized mounted operations", as
   assert.match((await shell("read /AGENTS.md")).structuredContent.text, /settings are invalid/);
   await shell("ls /_hosts/light/bin");
   assert.deepEqual(calls, [["light", "ls /bin"]]);
+});
+
+test("modern publishers can serve an ordinary call in a single exchange", async t => {
+  const { modern, publisher, devices, calls } = await setup(t);
+  devices.push({ name: "light", session: "l", stateless: true });
+  const call = command => modern("tools/call", { name: "shell", arguments: { command } });
+  const { result } = await (await call("stat /_hosts/light/bin")).json();
+  assert.equal(result.content[0].text, "ok");
+  assert.deepEqual(publisher.messages, [["tools/call", "2026-07-28"]]);
+  publisher.messages.length = 0;
+  await call("cd /bin && pwd");
+  assert.deepEqual(calls.at(-1), ["light", "cd /bin && pwd"]);
+  assert.deepEqual(publisher.messages.map(([name]) => name), [
+    "initialize", "notifications/initialized", "tools/call", "DELETE"
+  ]);
 });

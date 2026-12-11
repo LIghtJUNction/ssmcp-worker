@@ -68,3 +68,16 @@ test("session messages and simple filesystem queries can retry on a disconnected
   assert.equal(query("ls /", { interpreter: "/bin/sh" }), false);
   assert.equal(query("ls /", {}, "/app"), false);
 });
+
+test("stateless tool routing headers reach the publisher without a session", () => {
+  const request = new Request("https://worker.example/mcp", {
+    method: "POST", headers: { "Mcp-Method": "tools/call", "Mcp-Name": "shell",
+      "MCP-Protocol-Version": "2026-07-28", "Mcp-Session-Id": "stale" }
+  });
+  const [head] = requestBytes(request, "/_/fs", encode("{}"));
+  const text = new TextDecoder().decode(head);
+  assert.match(text, /\r\nmcp-method: tools\/call\r\n/);
+  assert.match(text, /\r\nmcp-name: shell\r\n/);
+  assert.match(text, /\r\nmcp-protocol-version: 2026-07-28\r\n/);
+  assert.doesNotMatch(text, /stale|mcp-session-id/i);
+});

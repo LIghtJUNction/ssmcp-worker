@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { HTTPParser } from "http-parser-js";
 
 export const FRAME_SIZE = 16 * 1024;
-const REQUEST_HEADERS = ["accept", "content-type", "last-event-id", "mcp-protocol-version", "mcp-session-id"];
+const REQUEST_HEADERS = ["accept", "content-type", "last-event-id", "mcp-protocol-version", "mcp-method", "mcp-name"];
 const RESPONSE_HEADERS = new Set(["allow", "content-encoding", "content-type", "mcp-protocol-version", "mcp-session-id", "retry-after"]);
 const encoder = new TextEncoder();
 
@@ -12,7 +12,7 @@ export function requestBytes(request, path, body, session) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
   }
-  headers.delete("mcp-session-id");
+  // Session identity comes only from the relay mapping.
   if (session) headers.set("mcp-session-id", session);
   if (request.headers.has("Origin")) headers.set("Origin", "http://ssmcp.internal");
   headers.set("Host", "ssmcp.internal");
@@ -31,7 +31,7 @@ export function retryable(method, path, body) {
   if (method !== "POST" || body.length > 4096) return false;
   let rpc;
   try { rpc = JSON.parse(new TextDecoder().decode(body)); } catch { return false; }
-  if (["initialize", "tools/list", "ping", "notifications/initialized"].includes(rpc?.method)) return true;
+  if (["initialize", "server/discover", "tools/list", "ping", "notifications/initialized"].includes(rpc?.method)) return true;
   const args = rpc?.params?.arguments;
   return rpc?.method === "tools/call" && rpc.params?.name === "shell" && typeof args?.command === "string" &&
     Object.keys(args).length === 1 && /^(?:help|pwd|(?:ls|stat)(?: +\/[a-zA-Z0-9_.$!~/-]*)?)$/.test(args.command);

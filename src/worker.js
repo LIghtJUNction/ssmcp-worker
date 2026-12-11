@@ -6,7 +6,7 @@ import { Exchange, requestBytes, retryable } from "./http-tunnel.js";
 import { contextPath } from "./context.js";
 import { admin, adminPath, relayInfo } from "./admin.js";
 import { site } from "./site.js";
-import { Root } from "./root.js";
+import { Root, modern } from "./root.js";
 import receiver from "../.wrangler/receiver/ssmcpd.wasm";
 
 const SESSION = "mcp-session-id";
@@ -95,11 +95,17 @@ export class Relay extends DurableObject {
       if (url.pathname === "/mcp" || url.pathname === "/mcp/") {
         const epoch = await this.publisherEpoch();
         const peers = () => this.publisherSockets(epoch);
-        return await this.root.handle(request, epoch, peers, async (peer, rpc, id, method) => {
+        return await this.root.handle(request, epoch, peers, async (peer, rpc, id, method, protocolVersion) => {
           const socket = await this.available(epoch, peer.name, peer.session);
           if (!socket) return new Response(null, { status: 503 });
-          const internal = new Request(request.url, { signal: request.signal, method,
-            headers: { "content-type": "application/json", "mcp-protocol-version": "2025-11-25" } });
+          // A disconnected caller must not cancel the publisher session cleanup.
+          const headers = { "content-type": "application/json", accept: "application/json, text/event-stream",
+            "mcp-protocol-version": protocolVersion };
+          if (protocolVersion === modern) {
+            headers["mcp-method"] = rpc.method;
+            headers["mcp-name"] = rpc.params.name;
+          }
+          const internal = new Request(request.url, { signal: method === "DELETE" ? undefined : request.signal, method, headers });
           const body = rpc ? new TextEncoder().encode(JSON.stringify(rpc)) : new Uint8Array();
           return this.exchange(socket, internal, "/_/fs", body, id);
         }, this.devices.publisher.audience(url));
@@ -136,7 +142,8 @@ export class Relay extends DurableObject {
     if (peers.length >= MAX_SOCKETS || sameName.length >= 32) return new Response(null, { status: 503 });
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server, [name]);
-    server.serializeAttachment({ name, session, epoch, exp: permit.exp, busy: false });
+    const stateless = request.headers.get("x-ssmcp-mcp-version") === modern;
+    server.serializeAttachment({ name, session, epoch, exp: permit.exp, stateless, busy: false });
     return new Response(null, { status: 101, webSocket: client, headers: requested ? { "x-ssmcp-publisher": name } : {} });
   }
 
@@ -196,7 +203,7 @@ export class Relay extends DurableObject {
       const peers = this.publisherSockets(epoch);
       const peer = peers.find(p => p.name === name && !p.busy && (!session || p.session === session));
       if (peer) {
-        peer.ws.serializeAttachment({ name, session: peer.session, epoch, exp: peer.exp, busy: true });
+        peer.ws.serializeAttachment({ name, session: peer.session, epoch, exp: peer.exp, stateless: peer.stateless, busy: true });
         return peer;
       }
       if (!session || peers.some(p => p.name === name && p.session !== session)) break;
