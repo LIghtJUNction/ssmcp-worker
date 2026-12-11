@@ -1,4 +1,7 @@
-// One Wasm instance per shell call. Only the Worker adapter performs I/O.
+// One Wasm instance per shell call or file exchange. Only the Worker adapter performs I/O.
+#[allow(dead_code)] // Native handshake constants are also used by the JS adapter.
+#[path = "../.wrangler/receiver/compression.rs"]
+mod compression;
 #[path = "../.wrangler/receiver/routing.rs"]
 mod routing;
 #[path = "../.wrangler/receiver/shell_program.rs"]
@@ -9,6 +12,9 @@ use serde_json::{Value, json};
 use shell_program::{Program, tool_command};
 use std::cell::RefCell;
 
+type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
+const CHUNK_SIZE: usize = 16 * 1024;
+const START: &str = "ssmcp-connect-v1";
 const PUBLISHERS_DIR: &str = "/_hosts";
 const DEFAULT_PUBLISHER: &str = "default";
 fn valid_publisher(name: &str) -> bool {
@@ -26,6 +32,7 @@ fn valid_publisher(name: &str) -> bool {
 #[derive(Default)]
 struct Call {
     buffer: Vec<u8>,
+    encoder: compression::Encoder,
     program: Option<Program>,
     command: String,
     host: Option<String>,
@@ -122,5 +129,31 @@ pub extern "C" fn step() -> usize {
             .unwrap_or_else(|e| json!({"result": tool_error(e)}));
         call.buffer = value.to_string().into_bytes();
         call.buffer.len()
+    })
+}
+
+// Transfer frames are binary, never serialized as shell JSON. Zero reports an
+// invalid block. The WebSocket adapter handles the empty FIN separately.
+#[unsafe(no_mangle)]
+pub extern "C" fn transfer_block(encode: bool) -> usize {
+    CALL.with_borrow_mut(|call| {
+        let codec = compression::Codec::Lz4;
+        let frame = &call.buffer;
+        let limit = if encode { codec.capacity() } else { CHUNK_SIZE };
+        if frame.is_empty() || frame.len() > limit {
+            return 0;
+        }
+        let result = if encode {
+            call.encoder.encode(codec, frame)
+        } else {
+            codec.decode(frame, &mut Vec::new()).map(<[u8]>::to_vec)
+        };
+        match result {
+            Ok(bytes) => {
+                call.buffer = bytes;
+                call.buffer.len()
+            }
+            Err(_) => 0,
+        }
     })
 }

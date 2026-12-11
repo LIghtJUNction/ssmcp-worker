@@ -38,8 +38,24 @@ export function retryable(method, path, body) {
     Object.keys(args).length === 1 && /^(?:help|pwd|(?:ls|stat)(?: +\/[a-zA-Z0-9_.$!~/-]*)?)$/.test(args.command);
 }
 
+// Only an authenticated publisher can offer compression. Each file exchange
+// gets an independent instance of the same block codec as the native relay.
+export function transferCodec(module, offered, method, path) {
+  if (!offered || method !== "PUT" || !/^\/_\/transfer\/[a-f0-9]{32}$/.test(path)) return null;
+  const { buffer, memory, transfer_block } = new WebAssembly.Instance(module).exports;
+  return (bytes, encode) => {
+    const ptr = buffer(bytes.byteLength);
+    new Uint8Array(memory.buffer, ptr, bytes.byteLength).set(bytes);
+    const length = transfer_block(encode);
+    if (!length) throw new Error("invalid transfer block");
+    const start = buffer(length);
+    return new Uint8Array(memory.buffer, start, length).slice();
+  };
+}
+
 export class Exchange {
-  constructor(socket, request, ended) {
+  constructor(socket, request, ended, codec = null) {
+    this.codec = codec;
     this.socket = socket;
     this.ended = ended;
     this.request = request;
@@ -81,9 +97,13 @@ export class Exchange {
 
   send(chunks) {
     try {
-      this.socket.send("ssmcp-connect-v1");
+      this.socket.send(this.codec ? "ssmcp-connect-lz4-v1" : "ssmcp-connect-v1");
+      const size = this.codec ? FRAME_SIZE - 1 : FRAME_SIZE;
       for (const chunk of chunks) {
-        for (let i = 0; i < chunk.length; i += FRAME_SIZE) this.socket.send(chunk.subarray(i, i + FRAME_SIZE));
+        for (let i = 0; i < chunk.length; i += size) {
+          const bytes = chunk.subarray(i, i + size);
+          this.socket.send(this.codec ? this.codec(bytes, true) : bytes);
+        }
       }
       this.socket.send(new Uint8Array());
     } catch {
@@ -98,7 +118,8 @@ export class Exchange {
       if (typeof message === "string" || message.byteLength > FRAME_SIZE) throw new Error("invalid upstream frame");
       clearTimeout(this.timer);
       this.timer = setTimeout(() => this.fail(504, "publisher stopped sending data"), 60_000);
-      const result = message.byteLength ? this.parser.execute(Buffer.from(message)) : this.parser.finish();
+      const bytes = this.codec && message.byteLength ? this.codec(new Uint8Array(message), false) : message;
+      const result = bytes.byteLength ? this.parser.execute(Buffer.from(bytes)) : this.parser.finish();
       if (result instanceof Error || (!message.byteLength && !this.done)) throw new Error("incomplete HTTP response");
     } catch {
       this.fail(502, "invalid publisher response");

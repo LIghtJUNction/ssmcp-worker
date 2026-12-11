@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { Exchange, requestBytes, retryable } from "../src/http-tunnel.js";
+import { Exchange, FRAME_SIZE, requestBytes, retryable, transferCodec } from "../src/http-tunnel.js";
 
 const encode = (text) => new TextEncoder().encode(text);
 const frame = (text) => encode(text).buffer;
@@ -109,4 +111,63 @@ test("staged binary upload offsets and receipts cross the tunnel", async () => {
   assert.equal(response.headers.get("etag"), '"hash"');
   assert.equal(response.headers.get("set-cookie"), null);
   assert.equal(exchange.done, true);
+});
+
+const wasm = new WebAssembly.Module(readFileSync(new URL("../.wrangler/receiver/ssmcpd.wasm", import.meta.url)));
+const upload = "/_/transfer/" + "1".repeat(32);
+const codec = () => transferCodec(wasm, true, "PUT", upload);
+
+test("file transport needs a publisher offer and an internal upload", () => {
+  for (const offered of [false, undefined]) assert.equal(transferCodec(wasm, offered, "PUT", upload), null);
+  for (const method of ["POST", "HEAD", "DELETE"]) assert.equal(transferCodec(wasm, true, method, upload), null);
+  for (const path of ["/", "/_/fs", "/_/transfer", upload + "?other"]) {
+    assert.equal(transferCodec(wasm, true, "PUT", path), null);
+  }
+});
+
+test("negotiated PUT preserves headers, payload and receipt across native LZ4 frames", async () => {
+  const request = new Request("https://worker.example/mcp", { method: "PUT", headers: { "upload-offset": "23" } });
+  const payload = encode("line of log data\n".repeat(32768));
+  const sent = [];
+  const socket = { send: part => sent.push(part), close() {} };
+  const exchange = new Exchange(socket, request, () => {}, codec());
+  const reply = exchange.send(requestBytes(request, upload, payload));
+  assert.equal(sent.shift(), "ssmcp-connect-lz4-v1");
+  assert.equal(sent.pop().byteLength, 0);
+  const publisher = codec();
+  assert.equal(sent[0][0], 0);
+  const head = new TextDecoder().decode(publisher(sent.shift(), false));
+  assert.ok(head.includes("content-length: " + payload.length + "\r\n"));
+  assert.ok(head.includes("upload-offset: 23\r\n"));
+  assert.equal(sent[0][0], 1);
+  assert.deepEqual([...sent[0].subarray(1, 3)], [63, 255]);
+  assert.ok(sent.every(part => part.byteLength <= FRAME_SIZE));
+  assert.ok(sent.reduce((sum, part) => sum + part.length, 0) < payload.length / 10);
+  assert.deepEqual(Buffer.concat(sent.map(part => publisher(part, false))), Buffer.from(payload));
+
+  const body = "verified".repeat(512);
+  const response = publisher(encode("HTTP/1.1 200 OK\r\nContent-Length: " + body.length + "\r\n\r\n" + body), true);
+  assert.equal(response[0], 1);
+  exchange.receive(response.buffer);
+  const accepted = await reply;
+  assert.equal(accepted.status, 200);
+  assert.equal(await new Response(accepted.body).text(), body);
+});
+
+test("literal blocks back off, resample, and reject malformed input", async () => {
+  const sender = codec();
+  const data = randomBytes(FRAME_SIZE - 1);
+  const raw = sender(data, true);
+  assert.equal(raw.length, FRAME_SIZE);
+  assert.equal(raw[0], 0);
+  assert.deepEqual(Buffer.from(sender(raw, false)), data);
+  const zeros = new Uint8Array(4096);
+  for (let i = 0; i < 7; i++) assert.equal(sender(zeros, true)[0], 0);
+  assert.equal(sender(zeros, true)[0], 1);
+  for (const invalid of [[0], [2, 1], [1, 64, 0, 1], [1, 4, 0, 0]]) {
+    const exchange = new Exchange({ send() {}, close() {} }, new Request("https://worker.example"), () => {}, codec());
+    const pending = exchange.send([]);
+    exchange.receive(Uint8Array.from(invalid).buffer);
+    assert.equal((await pending).status, 502);
+  }
 });

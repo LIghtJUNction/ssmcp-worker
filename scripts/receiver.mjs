@@ -5,7 +5,7 @@ import { revision as rev } from "../src/receiver-revision.js";
 
 const dir = ".wrangler/receiver";
 mkdirSync(dir, { recursive: true });
-for (const path of ["src/shell_program.rs", "src/tunnel/server/hosts/routing.rs"]) {
+for (const path of ["src/shell_program.rs", "src/tunnel/server/hosts/routing.rs", "src/tunnel/compression.rs"]) {
   const dest = join(dir, rev + "-" + basename(path));
   if (!existsSync(dest)) {
     let source;

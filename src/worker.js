@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { bearer, deny, json, matches, namePattern, now, readLimited, secretPattern, sign, verify } from "./auth.js";
 import { Devices, discovery, publisherPurpose } from "./device.js";
 import { allowMcp, ClientOAuth, denyMcp, metadata, oauthPrefix } from "./client-oauth.js";
-import { Exchange, requestBytes, retryable } from "./http-tunnel.js";
+import { Exchange, requestBytes, retryable, transferCodec } from "./http-tunnel.js";
 import { contextPath } from "./context.js";
 import { admin, adminPath, relayInfo, signedInWebOwner } from "./admin.js";
 import { site } from "./site.js";
@@ -198,7 +198,8 @@ export class Relay extends DurableObject {
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server, [name]);
     const stateless = request.headers.get("x-ssmcp-mcp-version") === modern;
-    server.serializeAttachment({ name, session, epoch, exp: permit.exp, stateless, busy: false });
+    const lz4 = request.headers.get("x-ssmcp-transfer-codec") === "lz4-block-v1";
+    server.serializeAttachment({ name, session, epoch, exp: permit.exp, stateless, lz4, busy: false });
     return new Response(null, { status: 101, webSocket: client, headers: requested ? { "x-ssmcp-publisher": name } : {} });
   }
 
@@ -258,7 +259,7 @@ export class Relay extends DurableObject {
       const peers = this.publisherSockets(epoch);
       const peer = peers.find(p => p.name === name && !p.busy && (!session || p.session === session));
       if (peer) {
-        peer.ws.serializeAttachment({ name, session: peer.session, epoch, exp: peer.exp, stateless: peer.stateless, busy: true });
+        peer.ws.serializeAttachment({ name, session: peer.session, epoch, exp: peer.exp, stateless: peer.stateless, lz4: peer.lz4, busy: true });
         return peer;
       }
       if (!session || peers.some(p => p.name === name && p.session !== session)) break;
@@ -268,8 +269,9 @@ export class Relay extends DurableObject {
 
   async exchange(peer, request, path, body, session) {
     const chunks = requestBytes(request, path, body, session);
-    const send = async ({ ws }) => {
-      const exchange = new Exchange(ws, request, () => this.exchanges.delete(ws));
+    const send = async ({ ws, lz4 }) => {
+      const codec = transferCodec(receiver, lz4, request.method, path);
+      const exchange = new Exchange(ws, request, () => this.exchanges.delete(ws), codec);
       this.exchanges.set(ws, exchange);
       const reply = await exchange.send(chunks);
       return { response: new Response(reply.body, reply), disconnected: !exchange.headersReceived && reply.status === 502 };
