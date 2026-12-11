@@ -255,6 +255,42 @@ test("malformed guide settings do not prevent authorized mounted operations", as
   assert.deepEqual(calls, [["light", "ls /bin"]]);
 });
 
+test("root shell routes per stage to configured peers without a local publisher", async t => {
+  const { devices, calls, open, shell, modern } = await setup(t, {
+    SSMCP_SHARE_AUTHORITY: "relay.test", SSMCP_USER: "owner", GITHUB_OWNER_ID: "12",
+    SSMCP_SHARE_PEERS: { "peer.example": "PAIR_KEY" }, PAIR_KEY: "c".repeat(64),
+  });
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const { request } = JSON.parse(JSON.parse(options.body).payload);
+    sent.push(request);
+    const { path } = request;
+    return Response.json({ structuredContent: { path, text: "yes" }, content: [{ type: "text", text: "yes" }] });
+  });
+  await open();
+  assert.ok((await shell("ls /")).structuredContent.entries.some(n => n.name === "_shared"));
+  assert.equal((await shell("ls /_shared")).structuredContent.entries[0].name, "peer.example");
+  const path = "/_users/alice@peer.example/~light/docs/item";
+  const alias = "/_shared/peer.example/docs~notes/item";
+  assert.equal((await shell("read " + path + " && read " + alias)).structuredContent.stdout, "yesyes");
+  await shell("write " + JSON.stringify({ path, text: "draft" }));
+  await shell("exec " + alias + " {}");
+  assert.deepEqual(sent, [{ op: "read", path }, { op: "read", path: alias },
+    { op: "write", path, text: "draft" }, { op: "exec", path: alias, args: {} }]);
+  assert.deepEqual(calls, []);
+  devices.push({ name: "light", session: "a" });
+  await open();
+  await shell("chroot /docs");
+  await shell("ls /_shared");
+  assert.deepEqual(calls.at(-1), ["light", "ls /_shared"]);
+  assert.equal(sent.length, 4);
+  const reply = await modern("tools/call", { name: "shell", arguments: { command: "read " + alias } });
+  const { result } = await reply.json();
+  assert.equal(result.resultType, "complete");
+  assert.equal(result.structuredContent.text, "yes");
+  assert.deepEqual(sent.at(-1), { op: "read", path: alias });
+});
+
 test("modern publishers can serve an ordinary call in a single exchange", async t => {
   const { modern, publisher, devices, calls } = await setup(t);
   devices.push({ name: "light", session: "l", stateless: true });

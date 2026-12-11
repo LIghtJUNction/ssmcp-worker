@@ -131,11 +131,12 @@ export class AgentFiles {
     return [file(prefix + "/AGENTS.md", encoder.encode(text).length), dir(prefix + "/_skills")];
   }
 
-  decorate(result, host, audience) {
+  decorate(result, host, audience, federation = false) {
     const data = result.structuredContent;
     if (result.isError || data?.path !== "/" || !Array.isArray(data.entries)) return result;
     const additions = this.entries(audience, host ? "/_hosts/" + host : "", "");
     if (!host) additions.push(dir("/_users"), dir("/_hosts"));
+    if (!host && federation) additions.push(dir("/_shared"));
     const reserved = new Set(["/SKILLS.md", ...additions.map(node => node.path)]);
     return output({ ...data, entries: data.entries.filter(node => !reserved.has(node.path)).concat(additions) });
   }

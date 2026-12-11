@@ -127,6 +127,63 @@ SSMCP_MCP_TOKEN="$(sed -n 's/^SSMCP_MCP_TOKEN=//p' "$secrets")" \
 
 预期输出包含 `hello from SSMCP`。未指定设备的命令使用会话建立时的默认设备，优先选 `default`，其次按设备名字典序选择。访问多台设备时请显式使用 `/_hosts/设备名`。
 
+## 4. 与其他中继分享挂载资源
+
+默认关闭跨站访问。只有这台 Worker 的所有者可以代表本站访问对端，使用根 `/mcp` 的已授权客户端共享同一个身份。对端授权绑定本站域名与 `GITHUB_OWNER_ID`。同名账号不会自动继承权限。
+
+假设 Worker 为 `worker.example.com`，另一台中继为 `files.example.com`。在 Worker 的 `vars` 中加入以下字段。用小写域名，非默认 HTTPS 端口要写入域名后面。
+
+```json
+{
+  "SSMCP_SHARE_AUTHORITY": "worker.example.com",
+  "SSMCP_SHARE_PEERS": { "files.example.com": "PAIR_FILES" }
+}
+```
+
+为这对站点生成一份独立的随机密钥，例如 32 个随机字节的十六进制编码。将相同的值分别存为 Worker Secret `PAIR_FILES` 与对端的私有环境变量 `PAIR_WORKER`。不要复用 MCP Token、设备签名密钥或其他站点的配对密钥。对端运行 Meter 时，设置 `METER_SHARE_PEERS='{"worker.example.com":"PAIR_WORKER"}'`，对端也是 Worker 时使用 `SSMCP_SHARE_PEERS` 并填写它自己的 `SSMCP_SHARE_AUTHORITY`。更新两端配置后，确认 HTTPS 入口将 `POST /mcp/_shares/peer` 交给接收端。请求按站点、用户、路径、操作及时间签名，两端时钟偏差需在 15 秒内。Worker 在 Durable Object 的 SQLite 中记录已用随机数。
+
+**在 Worker 上接收分享。** 对端资源所有者在完整接收端向 `owner@worker.example.com` 分享并确认，把 `owner` 换成本站 `SSMCP_USER` 或 GitHub 数字 ID。回到 Worker 的根 shell，用下面的命令查找得到的路径。
+
+```sh
+ls /_shared
+ls /_shared/files.example.com
+read /_users/alice@files.example.com/~light/docs/report.txt
+```
+
+上例假设 Alice 共享了设备 `light` 上的这份报告。也可直接使用列表里的 `path`。在完整接收端确认撤销后，现有会话的下一次访问就会重新检查权限。
+
+**从 Worker 分享。** 在 `vars` 中单独配置 `SSMCP_SHARE_GRANTS`。每一条记录都指定不可变的接收人 ID、本站设备和挂载路径、权限、到期时间。示例中的 `report` 是管理者选择的唯一标识，`expires_at` 是 Unix 秒，请换成所需期限。
+
+```json
+{
+  "SSMCP_SHARE_GRANTS": {
+    "report": {
+      "user": "12345@files.example.com",
+      "path": "/_hosts/light/docs/report.txt",
+      "permissions": "r--",
+      "expires_at": 1798761600
+    }
+  }
+}
+```
+
+| 权限 | 访问范围 |
+| --- | --- |
+| `r--` | 读取一个普通文件。 |
+| `r-x` | 浏览目录并读取其中的普通文件，包括以后增加的文件。 |
+| `rw-` | 读取并替换一个已有普通文件，单次写入最多 256 KiB。 |
+| `--x` | 只调用直接挂载的固定程序。另需提供 `sha256` 字段，值为所有者核验过的 64 位小写十六进制摘要。调用方无法指定参数、输入或环境。 |
+
+Worker 只把授权请求交给在线发布端的原生导出接口。请先更新发布端。固定程序仅适用于实现该功能的 Linux 和 Android 发布端。执行程序时仍会使用发布进程的系统权限。只允许可信且无需输入的程序。公开下载链接继续由完整接收端管理。
+
+要撤销 Worker 发出的分享，删除对应授权并重新部署 Worker；要停止与某个站点的全部互访，移除两端配对并应用新配置。对端已经下载的内容无法收回。
+
+本地验证可运行 `npm test`。在 Linux 上，另有一项回环 TLS 测试使用真实的 Meter、ssmcpd 和 ssmcp，以及 Node 运行的 Worker 联邦模块。测试需要 OpenSSL 和带有 `tests/share-e2e.py` 的 SSMCP 源码。
+
+```sh
+python3 scripts/check-share.py --ssmcp-root ../ssmcp --bin-dir ../ssmcp/target/debug --meter ../Meter/target/debug/meter
+```
+
 ## 更新和排查
 
 - 更新代码时运行 `git pull --ff-only && npm ci && npm test && npm run deploy -- --secrets-file "$secrets"`。查看最近上线的版本用 `npx wrangler deployments list`。

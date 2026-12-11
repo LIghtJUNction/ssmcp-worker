@@ -3,7 +3,7 @@ import { HTTPParser } from "http-parser-js";
 
 export const FRAME_SIZE = 16 * 1024;
 const REQUEST_HEADERS = ["accept", "content-type", "last-event-id", "mcp-protocol-version", "mcp-method", "mcp-name"];
-const RESPONSE_HEADERS = new Set(["allow", "content-encoding", "content-type", "mcp-protocol-version", "mcp-session-id", "retry-after"]);
+const RESPONSE_HEADERS = new Set(["allow", "content-encoding", "content-type", "mcp-protocol-version", "mcp-session-id", "retry-after", "x-ssmcp-export"]);
 const encoder = new TextEncoder();
 
 export function requestBytes(request, path, body, session) {

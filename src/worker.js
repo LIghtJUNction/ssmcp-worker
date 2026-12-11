@@ -7,6 +7,7 @@ import { contextPath } from "./context.js";
 import { admin, adminPath, relayInfo } from "./admin.js";
 import { site } from "./site.js";
 import { Root, modern } from "./root.js";
+import { peerPath } from "./federation.js";
 import receiver from "../.wrangler/receiver/ssmcpd.wasm";
 
 const SESSION = "mcp-session-id";
@@ -24,7 +25,7 @@ function routeMcp(path) {
     name = parts.shift();
     if (!namePattern.test(name ?? "")) return null;
   }
-  if (["_", "_hosts", "_host", "_users", "_transfer", "_network"].includes(parts[0])) return null;
+  if (["_", "_hosts", "_host", "_users", "_shared", "_shares", "_transfer", "_network"].includes(parts[0])) return null;
   return { name, path: "/" + parts.join("/") };
 }
 
@@ -53,6 +54,11 @@ export default {
     if (path === adminPath || path === contextPath || OAUTH.has(path) || path.startsWith(oauthPrefix + "/")) return relay.fetch(request);
     if (path === "/tunnel/" + env.SSMCP_USER) {
       if (request.headers.has("Origin") || url.search) return deny();
+      return relay.fetch(request);
+    }
+    if (path === peerPath) {
+      if (!env.SSMCP_SHARE_AUTHORITY || request.method !== "POST" ||
+          url.origin !== "https://" + env.SSMCP_SHARE_AUTHORITY) return new Response(null, { status: 404 });
       return relay.fetch(request);
     }
     if (path === "/mcp" || path.startsWith("/mcp/")) {
@@ -92,6 +98,21 @@ export class Relay extends DurableObject {
     if (this.pending + this.exchanges.size >= MAX_REQUESTS) return new Response(null, { status: 503 });
     this.pending++;
     try {
+      if (url.pathname === peerPath) {
+        return await this.root.federation.incoming(request, async (device, query, expires) => {
+          const socket = await this.available(await this.publisherEpoch(), device);
+          if (!socket) return new Response(null, { status: 503 });
+          if (expires <= now() || request.signal.aborted) {
+            socket.ws.close(1000);
+            return new Response(null, { status: 403 });
+          }
+          const internal = new Request(request.url, { method: "POST", signal: request.signal,
+            headers: { "content-type": "application/json" } });
+          const active = ["probe_write", "fingerprint", "write", "exec"].includes(query.op);
+          return this.exchange(socket, internal, active ? "/_/export/action" : "/_/export",
+            new TextEncoder().encode(JSON.stringify(query)));
+        });
+      }
       if (url.pathname === "/mcp" || url.pathname === "/mcp/") {
         const epoch = await this.publisherEpoch();
         const peers = () => this.publisherSockets(epoch);

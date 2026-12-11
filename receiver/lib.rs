@@ -63,7 +63,7 @@ impl Call {
             }
             if let Some(program) = Program::parse(&self.command)?
                 && (program.needs_relay()
-                    || ["AGENTS.md", "SKILLS.md", "/_users", "/_skills"]
+                    || ["AGENTS.md", "SKILLS.md", "/_users", "/_skills", "/_shared"]
                         .iter()
                         .any(|path| self.command.contains(path)))
             {

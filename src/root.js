@@ -1,4 +1,5 @@
 import { AgentFiles, instructions } from "./agents.js";
+import { Federation } from "./federation.js";
 import { json, nonce, now, readLimited } from "./auth.js";
 
 const sessionHeader = "mcp-session-id";
@@ -68,8 +69,10 @@ export class Root {
     }
     this.sql = sql;
     this.module = module;
+    this.federation = new Federation(sql, env);
     this.tool = program(module)({ tool: true });
     this.tool.description = instructions + " " + this.tool.description;
+    if (this.federation.config) this.tool.description += "\nUse ls /_shared for trusted relays. Access grants with /_shared/RELAY/NAME or /_users/OWNER@RELAY/~DEVICE/PATH. Only explicitly granted files support write or fixed exec without arguments.";
     sql.exec("CREATE TABLE IF NOT EXISTS root_sessions (id TEXT PRIMARY KEY, epoch TEXT, expires INTEGER, state TEXT)");
   }
 
@@ -90,7 +93,7 @@ export class Root {
       const meta = rpc.params?._meta;
       if (version === modern || rpc.method === "server/discover" ||
           meta?.[mcp + "protocolVersion"] !== undefined || meta?.[mcp + "clientCapabilities"] !== undefined) {
-        return this.stateless(request.headers, rpc, peers, send, audience);
+        return this.stateless(request.headers, rpc, peers, send, audience, new URL(request.url).origin);
       }
     }
     if (version && !protocols.includes(version)) return empty(400);
@@ -130,7 +133,7 @@ export class Root {
       else if (!state.ready) return empty(400);
       else if (rpc.method === "tools/list") response = json({ jsonrpc: "2.0", id: rpc.id, result: { tools: [this.tool] } });
       else if (rpc.method === "tools/call" && rpc.params?.name === "shell") {
-        const result = await this.shell(state, rpc.params.arguments, peers, send, audience);
+        const result = await this.shell(state, rpc.params.arguments, peers, send, audience, new URL(request.url).origin);
         response = json({ jsonrpc: "2.0", id: rpc.id, result });
       } else return json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "Only the filesystem shell is exposed" } });
       this.sql.exec("UPDATE root_sessions SET state=?,expires=? WHERE id=?", JSON.stringify(state), now()+3600, id);
@@ -141,7 +144,7 @@ export class Root {
     }
   }
 
-  async stateless(headers, { id, method, params }, peers, send, audience) {
+  async stateless(headers, { id, method, params }, peers, send, audience, origin) {
     if (id === undefined) return empty(202);
     const error = (code, message, data) => json({ jsonrpc: "2.0", id, error: { code, message, data } },
       code === -32601 ? 404 : 400);
@@ -170,13 +173,13 @@ export class Root {
     // survives the request, even if initialization fails or a link is evicted.
     const state = { ...shellState(peers()), opened: [] };
     try {
-      return complete(await this.shell(state, params.arguments, peers, send, audience));
+      return complete(await this.shell(state, params.arguments, peers, send, audience, origin));
     } finally {
       await closeLinks(state.opened, send);
     }
   }
 
-  async shell(state, args, peers, send, audience) {
+  async shell(state, args, peers, send, audience, origin) {
     const next = program(this.module);
     let action = next({ args, names: list(peers()), restricted: !!state.restricted });
     while (!action.result) {
@@ -189,6 +192,7 @@ export class Root {
       const mounted = cmd => this.call(state, peer, cmd, !!host, send);
       try {
         if (host && !peer) result = failure("Device is offline or unavailable. Use ls /_hosts.");
+        if (!host && !limited) result = await this.federation.shell(command, origin);
         if (!result && !limited) result = await this.guides.handle(command, host, mounted, audience);
         if (!result) {
           if (!peer && root && !limited) result = output({ path: "/", kind: "directory", mode: "0555", entries: [] });
@@ -196,7 +200,9 @@ export class Root {
           else if (!host && command.trim() === "help" && !limited) {
             result = { content: [{ type: "text", text: this.tool.description }] };
           } else result = await mounted(command);
-          if (!limited && (root || (host && /^ls(?:\s|$)/.test(command)))) result = this.guides.decorate(result, host, audience);
+          if (!limited && (root || (host && /^ls(?:\s|$)/.test(command)))) {
+            result = this.guides.decorate(result, host, audience, this.federation.active(origin));
+          }
         }
       } catch {
         result = failure("Device connection unavailable. Check ls /_hosts before retrying.");
