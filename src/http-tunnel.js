@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { HTTPParser } from "http-parser-js";
 
 export const FRAME_SIZE = 16 * 1024;
+const transferPath = /^\/_\/transfer\/[a-f0-9]{32}$/;
 const REQUEST_HEADERS = ["accept", "content-type", "last-event-id", "mcp-protocol-version", "mcp-method", "mcp-name", "upload-offset"];
 const RESPONSE_HEADERS = new Set(["allow", "content-encoding", "content-type", "mcp-protocol-version", "mcp-session-id", "retry-after", "x-ssmcp-export",
   "upload-offset", "upload-length", "upload-complete", "ssmcp-transfer-status", "etag"]);
@@ -12,6 +13,10 @@ export function requestBytes(request, path, body, session) {
   for (const name of REQUEST_HEADERS) {
     const value = request.headers.get(name);
     if (value !== null) headers.set(name, value);
+  }
+  // Public MCP requests cannot select a transfer endpoint or inject a range.
+  if (request.method === "GET" && transferPath.test(path) && request.headers.has("range")) {
+    headers.set("range", request.headers.get("range"));
   }
   // Session identity comes only from the relay mapping.
   if (session) headers.set("mcp-session-id", session);
@@ -41,7 +46,7 @@ export function retryable(method, path, body) {
 // Only an authenticated publisher can offer compression. Each file exchange
 // gets an independent instance of the same block codec as the native relay.
 export function transferCodec(module, offered, method, path, compression = "auto") {
-  if (compression !== "auto" || !offered || method !== "PUT" || !/^\/_\/transfer\/[a-f0-9]{32}$/.test(path)) return null;
+  if (compression !== "auto" || !offered || !["GET", "PUT"].includes(method) || !transferPath.test(path)) return null;
   const { buffer, memory, transfer_block } = new WebAssembly.Instance(module).exports;
   return (bytes, encode) => {
     const ptr = buffer(bytes.byteLength);
@@ -51,6 +56,13 @@ export function transferCodec(module, offered, method, path, compression = "auto
     const start = buffer(length);
     return new Uint8Array(memory.buffer, start, length).slice();
   };
+}
+
+function countFrame(leg, frame, bytes) {
+  if (!leg) return;
+  leg.payload_bytes += frame.byteLength;
+  leg.uncompressed_bytes += bytes.byteLength;
+  if (frame.byteLength < bytes.byteLength) leg.compressed_blocks++;
 }
 
 export class Exchange {
@@ -71,7 +83,10 @@ export class Exchange {
         "X-Content-Type-Options": "nosniff",
       });
       for (let i = 0; i < headers.length; i += 2) {
-        if (RESPONSE_HEADERS.has(headers[i].toLowerCase())) output.append(headers[i], headers[i + 1]);
+        const name = headers[i].toLowerCase();
+        if (RESPONSE_HEADERS.has(name) || (this.source && ["content-length", "content-range"].includes(name))) {
+          output.append(name, headers[i + 1]);
+        }
       }
       const noBody = request.method === "HEAD" || [204, 205, 304].includes(statusCode);
       if (noBody) this.response.resolve({ status: statusCode, headers: output, body: null });
@@ -95,7 +110,9 @@ export class Exchange {
     request.signal.addEventListener("abort", this.abort, { once: true });
   }
 
-  send(chunks, destination) {
+  send(chunks, leg) {
+    if (this.request.method === "GET") this.source = leg;
+    const destination = this.request.method === "PUT" ? leg : undefined;
     try {
       this.socket.send(this.codec ? "ssmcp-connect-lz4-v1" : "ssmcp-connect-v1");
       const size = this.codec ? FRAME_SIZE - 1 : FRAME_SIZE;
@@ -104,13 +121,7 @@ export class Exchange {
           const bytes = chunk.subarray(i, i + size);
           const frame = this.codec ? this.codec(bytes, true) : bytes;
           this.socket.send(frame);
-          // Count accepted binary payloads, including the internal HTTP head
-          // and codec tags. Exclude START, replies, WebSocket framing and TLS.
-          if (destination) {
-            destination.payload_bytes += frame.byteLength;
-            destination.uncompressed_bytes += bytes.byteLength;
-            if (frame.byteLength < bytes.byteLength) destination.compressed_blocks++;
-          }
+          countFrame(destination, frame, bytes);
         }
       }
       this.socket.send(new Uint8Array());
@@ -127,6 +138,7 @@ export class Exchange {
       clearTimeout(this.timer);
       this.timer = setTimeout(() => this.fail(504, "publisher stopped sending data"), 60_000);
       const bytes = this.codec && message.byteLength ? this.codec(new Uint8Array(message), false) : message;
+      countFrame(this.source, message, bytes);
       const result = bytes.byteLength ? this.parser.execute(Buffer.from(bytes)) : this.parser.finish();
       if (result instanceof Error || (!message.byteLength && !this.done)) throw new Error("incomplete HTTP response");
     } catch {

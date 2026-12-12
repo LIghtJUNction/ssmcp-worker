@@ -3,6 +3,7 @@ import { namePattern, now, readLimited } from "./auth.js";
 
 export const MAX_FILE_SIZE = 8 * 1024 * 1024 * 1024;
 export const BLOCK_SIZE = 1024 * 1024;
+const LAN_SEGMENT = 8 * 1024 * 1024;
 const MIN_BLOCK_SIZE = 128 * 1024;
 const emptyLeg = () => ({ payload_bytes: 0, uncompressed_bytes: 0, compressed_blocks: 0 });
 const TTL = 900;
@@ -39,6 +40,8 @@ export const receiveTool = {
 class TransferError extends Error {
   constructor(message, retry = false) { super(message); this.retry = retry; }
 }
+class PermissionError extends TransferError {}
+class BusyError extends TransferError {}
 const broken = (message, retry = false) => { throw new TransferError(message, retry); };
 const object = v => v && typeof v === "object" && !Array.isArray(v);
 const whole = value => Number.isSafeInteger(value) && value >= 0 && value <= MAX_FILE_SIZE;
@@ -76,6 +79,39 @@ export function sourceURL(raw) {
   return url.href;
 }
 
+function nativePath(destination) {
+  if (typeof destination !== "string" || encoder.encode(destination).length > 4096 || /[\\\x00-\x1f\x7f]/.test(destination)) broken("Invalid native file path");
+  const parts = destination.split("/");
+  if (parts.length < 4 || parts[0] || parts[1] !== "_hosts" || !namePattern.test(parts[2]) ||
+      parts.slice(3).some(p => !p || p === "." || p === "..")) {
+    broken("Path must be an explicit file in /_hosts/DEVICE/MOUNT");
+  }
+  return { device: parts[2], path: "/" + parts.slice(3).join("/") };
+}
+
+function privateEndpoint(value) {
+  if (typeof value !== "string" || !/^\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$/.test(value)) return false;
+  const [a, b, c, d, port] = value.split(/[.:]/).map(Number);
+  return Math.max(a, b, c, d) < 256 && port > 0 && port <= 65535 &&
+    (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168));
+}
+
+function copyInput(command) {
+  let value;
+  if (command.startsWith("{")) {
+    try { value = JSON.parse(command); } catch { broken("Invalid transfer JSON"); }
+  } else {
+    const parts = command.split(/\s+/);
+    if (parts.length !== 2) broken("Use transfer SOURCE DESTINATION or transfer JSON");
+    value = { source: parts[0], destination: parts[1] };
+  }
+  if (!object(value) || Object.keys(value).some(k => !["source", "destination", "overwrite"].includes(k)) ||
+      ("overwrite" in value && typeof value.overwrite !== "boolean")) broken("Invalid transfer arguments");
+  const { source, destination, overwrite = false } = value;
+  if (source === destination) broken("Source and destination must be different files");
+  return { source, destination, overwrite, ...nativePath(destination), origin: nativePath(source) };
+}
+
 function input(value) {
   if (!object(value) || !object(value.file) || typeof value.file.download_url !== "string" || typeof value.file.file_id !== "string") {
     broken("File input was not expanded by the client. Select an existing file through the client's file input. Raw MCP calls require a platform-provided object with download_url and file_id.");
@@ -85,17 +121,11 @@ function input(value) {
       ["mime_type", "file_name"].some(k => k in value.file && typeof value.file[k] !== "string") || value.file.file_id.length > 4096 ||
       ("overwrite" in value && typeof value.overwrite !== "boolean")) broken("Invalid receive_file arguments");
   const { destination, expected_size, expected_sha256 } = value;
-  if (typeof destination !== "string" || destination.length > 4096 || /[\\\x00-\x1f\x7f]/.test(destination)) broken("Invalid native destination path");
-  const parts = destination.split("/");
-  if (parts.length < 4 || parts[0] || parts[1] !== "_hosts" || !namePattern.test(parts[2]) ||
-      parts.slice(3).some(p => !p || p === "." || p === "..")) {
-    broken("Destination must be an explicit file in /_hosts/DEVICE/MOUNT");
-  }
   if ((expected_size !== undefined && !whole(expected_size)) ||
       (expected_sha256 !== undefined && (typeof expected_sha256 !== "string" || !hex.test(expected_sha256.toLowerCase())))) {
     broken("Invalid expected_size or expected_sha256");
   }
-  return { destination, device: parts[2], path: "/" + parts.slice(3).join("/"), overwrite: value.overwrite ?? false,
+  return { destination, ...nativePath(destination), overwrite: value.overwrite ?? false,
     url: sourceURL(value.file.download_url), source: "file:sha256:" + sha(value.file.file_id),
     expected_size: expected_size ?? null, expected_sha256: expected_sha256?.toLowerCase() ?? null };
 }
@@ -148,12 +178,13 @@ export class Transfers {
     this.sql.exec("INSERT OR REPLACE INTO file_jobs VALUES (?,?,?,?)", job.id, job.owner, job.expires, JSON.stringify(job));
   }
   view(job) {
-    return { id: job.id, kind: "receive_file", source: job.source, destination: job.destination, status: job.status,
+    return { id: job.id, kind: job.origin ? "device_transfer" : "receive_file", source: job.source, destination: job.destination, status: job.status,
       size: job.size, sha256: job.sha256, offset: job.offset, overwrite: job.overwrite,
       received_bytes: job.received, transferred_bytes: job.offset, source_verified: job.verified,
-      // HTTPS is not a publisher tunnel. A pre-telemetry receipt has no measured totals.
-      wire: job.wire ? { source: emptyLeg(), destination: { ...job.wire } } : null,
-      segment_bytes: job.segment ?? BLOCK_SIZE,
+      ...(job.origin && { lan_bytes: job.lanBytes,
+        transport: !job.lanBytes ? "relay" : job.offset === job.lanBytes ? "lan" : "mixed" }),
+      wire: job.wire ? { source: { ...(job.origin?.wire ?? emptyLeg()) }, destination: { ...job.wire } } : null,
+      segment_bytes: job.lan ? LAN_SEGMENT : job.segment ?? BLOCK_SIZE,
       expires_in: Math.max(0, job.expires - this.clock()), error: job.error };
   }
   get(id, owner) {
@@ -163,18 +194,27 @@ export class Transfers {
     return JSON.parse(row.data);
   }
 
-  async receive(args, ctx) {
+  async receive(args, ctx) { return this.create(args, ctx, false); }
+
+  create(args, ctx, copy) {
     try {
       if (!ctx?.owner || ctx.restricted) broken("receive_file requires the authenticated account root MCP endpoint");
       if (!this.config) broken("Invalid SSMCP_TRANSFER configuration");
-      const spec = input(args);
+      const spec = copy ? copyInput(args) : input(args);
       this.reap();
       if (this.running.size) broken("A file receive job is active; finish or cancel it first");
       if (this.sql.exec("SELECT COUNT(*) AS n FROM file_jobs").one().n >= 64) broken("Transfer receipt capacity reached; allow old receipts to expire");
-      const peer = ctx.peers().find(p => p.name === spec.device);
+      const peers = ctx.peers();
+      const peer = peers.find(p => p.name === spec.device);
       if (!peer) broken("Destination device is offline or unavailable");
+      if (copy) {
+        const source = peers.find(p => p.name === spec.origin.device);
+        if (!source) broken("Source device is offline or unavailable");
+        Object.assign(spec.origin, { session: source.session, wire: emptyLeg() });
+        spec.lanBytes = 0;
+      }
       const job = { ...spec, id: crypto.randomUUID().replaceAll("-", ""), owner: ctx.owner, session: peer.session,
-        expires: this.clock() + TTL, status: "preparing", size: spec.expected_size, sha256: spec.expected_sha256,
+        expires: this.clock() + TTL, status: "preparing", size: spec.expected_size ?? null, sha256: spec.expected_sha256 ?? null,
         offset: 0, received: 0, verified: false, error: null, upload: null,
         segment: this.config.segment_bytes, wire: emptyLeg() };
       this.save(job);
@@ -200,13 +240,15 @@ export class Transfers {
     }
     if (file !== undefined) return fail("A file input requires a receive_file JSON command");
     try {
-      const args = (match[2] ?? "").trim().split(/\s+/);
+      const input = (match[2] ?? "").trim();
+      if (input.startsWith("/") || input.startsWith("{")) return this.create(input, ctx, true);
+      const args = input.split(/\s+/);
       if (args[0] === "list" && args.length === 1) {
         this.reap();
         return output({ transfers: this.sql.exec("SELECT data FROM file_jobs WHERE owner=?", ctx.owner).toArray().map(r => this.view(JSON.parse(r.data))) });
       }
       if (args.length !== 2 || !["status", "resume", "cancel"].includes(args[0]) || !idPattern.test(args[1])) {
-        broken("Use transfer list or transfer status/resume/cancel ID");
+        broken("Use transfer SOURCE DESTINATION, transfer list or transfer status/resume/cancel ID");
       }
       const job = this.get(args[1], ctx.owner);
       if (args[0] === "status" || terminal.has(job.status)) return output(this.view(job));
@@ -217,7 +259,7 @@ export class Transfers {
       if (args[0] === "resume") {
         if (this.running.has(job.id)) return output(this.view(job));
         if (this.running.size) broken("Another file receive job is active");
-        if (!job.url) broken("File reference expired; select the file again");
+        if (!job.origin && !job.url) broken("File reference expired; select the file again");
         if (!this.config) broken("Invalid SSMCP_TRANSFER configuration");
         if (!this.config.adaptive_segments || !job.segment) job.segment = this.config.segment_bytes;
         job.status = "preparing";
@@ -247,7 +289,8 @@ export class Transfers {
     this.save(job);
     const run = { job, cancelled: true, source: new AbortController() };
     this.running.set(job.id, run);
-    run.promise = this.cancelUpload(job, ctx).finally(() => {
+    run.promise = this.cancelUpload(job, ctx).finally(async () => {
+      await this.releaseSource(job, ctx);
       this.save(job);
       this.running.delete(job.id);
     });
@@ -270,7 +313,7 @@ export class Transfers {
     if (run.cancelled || run.expired || this.clock() >= job.expires) broken("Transfer cancelled or expired");
   }
 
-  async native(job, ctx, method, suffix = "", body, signal) {
+  async native(job, ctx, method, suffix = "", body, signal, range) {
     const peer = { name: job.device, session: job.session };
     let bytes = empty, headers = {};
     if (body instanceof Uint8Array) {
@@ -280,15 +323,17 @@ export class Transfers {
       bytes = encoder.encode(JSON.stringify(body));
       headers["content-type"] = "application/json";
     }
+    if (range) headers.range = range;
     let response;
     try { response = await ctx.send(peer, method, endpoint + suffix, bytes, headers, signal,
-      method === "PUT" ? job.wire : undefined); }
+      method === "PUT" || method === "GET" ? job.wire : undefined); }
     catch { broken("Device transfer connection unavailable", true); }
     if (!response.ok) {
       await response.body?.cancel();
-      if (response.status === 409) broken("Destination exists or transfer is busy; overwrite must be explicit", method !== "POST");
-      if ([404, 410].includes(response.status)) broken("Device upload expired or publisher restarted");
-      if ([401, 403].includes(response.status)) broken("Transfer authorization or destination permission denied");
+      if (response.status === 409 && method === "HEAD") throw new BusyError("Transfer still writing; resume to check its offset", true);
+      if (response.status === 409) broken("File changed, transfer busy or overwrite not allowed", method === "PUT");
+      if ([404, 410].includes(response.status)) broken("Device transfer expired or publisher restarted");
+      if ([401, 403].includes(response.status)) throw new PermissionError("Transfer authorization or file permission denied");
       broken("Device transfer returned HTTP " + response.status, response.status >= 500 || response.status === 429);
     }
     return response;
@@ -302,7 +347,18 @@ export class Transfers {
   }
 
   async inspect(job, ctx) {
-    const response = await this.native(job, ctx, "HEAD", "/" + job.upload);
+    // On a lost pull response the upload may still hold its writer lock.
+    // Give it a bounded window to settle before asking for manual resume.
+    let response;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        response = await this.native(job, ctx, "HEAD", "/" + job.upload);
+        break;
+      } catch (error) {
+        if (!(error instanceof BusyError) || job.lanEnd === undefined || attempt >= 20 || this.clock() >= job.expires) throw error;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    }
     const headers = response.headers;
     const offset = numberHeader(headers, "upload-offset");
     if (numberHeader(headers, "upload-length") !== job.size || headers.get("etag") !== '"' + job.sha256 + '"' || offset > job.size) {
@@ -310,12 +366,19 @@ export class Transfers {
     }
     const status = headers.get("ssmcp-transfer-status");
     if (status === "failed") broken("Device rejected the staged file");
+    if (job.lanEnd !== undefined) {
+      if (offset < job.offset || offset > job.lanEnd) broken("Invalid direct transfer offset");
+      job.lanBytes += offset - job.offset;
+      delete job.lanEnd;
+    }
     job.offset = offset;
     if (headers.get("upload-complete") === "true") {
       if (offset !== job.size || status !== "complete") broken("Invalid upload completion receipt");
       job.status = "complete";
       job.verified = true;
       job.error = null;
+    } else if (headers.get("upload-complete") !== "false" || status !== "partial") {
+      broken("Invalid partial upload receipt");
     }
     return job.status === "complete";
   }
@@ -345,20 +408,27 @@ export class Transfers {
     const expectedOffset = job.offset + bytes.length;
     const started = this.millis();
     const response = await this.native(job, ctx, "PUT", "/" + job.upload, bytes);
-    const receipt = await this.data(response);
-    if (!["partial", "complete"].includes(receipt.status) || receipt.offset !== expectedOffset || receipt.size !== job.size || receipt.sha256 !== job.sha256) {
+    this.acknowledge(job, await this.data(response), expectedOffset, bytes.length, started);
+  }
+
+  acknowledge(job, receipt, expectedOffset, length, started) {
+    if (!object(receipt) || !["partial", "complete"].includes(receipt.status) || receipt.offset !== expectedOffset || receipt.size !== job.size || receipt.sha256 !== job.sha256) {
       broken("Invalid device upload acknowledgement", true);
     }
+    if (receipt.status === "complete" && receipt.offset !== job.size) broken("Incomplete upload completion receipt");
     job.offset = receipt.offset;
     // Adapt only after confirmed full blocks. Small tails and the final
     // commit are not representative; never queue more than one bounded PUT.
-    if (this.config.adaptive_segments && bytes.length === job.segment) {
+    if (job.lanEnd !== undefined) {
+      job.lanBytes += length;
+      delete job.lanEnd;
+      job.lan = true;
+    } else if (this.config.adaptive_segments && length === job.segment) {
       const elapsed = this.millis() - started;
       if (elapsed > 3000) job.segment = Math.max(MIN_BLOCK_SIZE, job.segment / 2);
       else if (elapsed < 750) job.segment = Math.min(BLOCK_SIZE, job.segment * 2);
     }
     if (receipt.status === "complete") {
-      if (job.offset !== job.size) broken("Incomplete upload completion receipt");
       job.status = "complete";
       job.verified = true;
     }
@@ -444,6 +514,87 @@ export class Transfers {
     } finally { if (reader) await reader.cancel().catch(() => {}); }
   }
 
+  async prepareSource(job, ctx) {
+    const peer = job.origin;
+    if (peer.download) return;
+    const spec = await this.data(await this.native(peer, ctx, "POST", "", { action: "download", path: peer.path }));
+    if (!object(spec) || spec.status !== "ready" || typeof spec.id !== "string" || !idPattern.test(spec.id) ||
+        spec.offset !== 0 || !whole(spec.size) || typeof spec.sha256 !== "string" || !hex.test(spec.sha256) ||
+        spec.stream_sha256) broken("Invalid device download initialization");
+    job.size = spec.size;
+    job.sha256 = spec.sha256;
+    peer.download = spec.id;
+    job.lan = spec.lan_v1 === true && peer.device !== job.device;
+    this.save(job);
+  }
+
+  async releaseSource(job, ctx) {
+    if (!job.origin?.download || !terminal.has(job.status)) return;
+    try { await (await this.native(job.origin, ctx, "DELETE", "/" + job.origin.download)).body?.cancel(); }
+    catch { /* publisher expiry reaps unreachable tickets */ }
+  }
+
+  async directBlock(job, ctx, run) {
+    const offset = job.offset, length = Math.min(LAN_SEGMENT, job.size - offset);
+    // Persist only the attempted range. After interruption, HEAD reconciles
+    // accepted bytes before any retry and the copy stays on the relay.
+    job.lan = false;
+    job.lanEnd = offset + length;
+    this.save(job);
+    try {
+      const offer = await this.data(await this.native(job.origin, ctx, "POST", "/" + job.origin.download,
+        { op: "offer", offset, length }));
+      if (!object(offer) || !privateEndpoint(offer.addr) || typeof offer.cert !== "string" || !offer.cert ||
+          typeof offer.key !== "string" || !hex.test(offer.key) ||
+          (offer.additional !== undefined && (!Array.isArray(offer.additional) || offer.additional.length > 3 ||
+            !offer.additional.every(privateEndpoint)))) broken("Invalid direct transfer offer");
+      this.checkpoint(job, run);
+      const receipt = await this.data(await this.native(job, ctx, "POST", "/" + job.upload,
+        { op: "pull", offset, length, offer }));
+      this.acknowledge(job, receipt, offset + length, length);
+    } catch (error) {
+      if (error instanceof PermissionError) throw error;
+      this.checkpoint(job, run);
+      await this.inspect(job, ctx);
+      this.save(job);
+    }
+  }
+
+  async relayBlock(job, ctx, run) {
+    const length = Math.min(job.segment, job.size - job.offset);
+    // A full but uncommitted stage still needs a final empty PUT. Recheck
+    // the source snapshot with a one-byte probe (plain GET for empty files).
+    const start = length ? job.offset : 0;
+    const count = length || Math.min(job.size, 1);
+    const span = count ? start + "-" + (start + count - 1) : null;
+    const response = await this.native(job.origin, ctx, "GET", "/" + job.origin.download,
+      undefined, run.source.signal, span ? "bytes=" + span : undefined);
+    const headers = response.headers;
+    if (response.status !== (span ? 206 : 200) || headers.get("etag") !== '"' + job.sha256 + '"' ||
+        headers.get("content-range") !== (span ? "bytes " + span + "/" + job.size : null) ||
+        (headers.has("content-length") && headers.get("content-length") !== String(count)) ||
+        (headers.has("content-encoding") && headers.get("content-encoding") !== "identity")) {
+      await response.body?.cancel();
+      broken("Device source range or digest changed");
+    }
+    const bytes = await readLimited(response, count);
+    if (!bytes || bytes.length !== count) broken("Incomplete source block", true);
+    job.received += length;
+    await this.uploadBlock(job, ctx, run, length ? bytes : empty);
+  }
+
+  async copyDevice(job, ctx, run) {
+    do {
+      this.checkpoint(job, run);
+      const offset = job.offset;
+      if (job.lan && offset < job.size) await this.directBlock(job, ctx, run);
+      else {
+        await this.relayBlock(job, ctx, run);
+        if (offset === job.size && job.status !== "complete") broken("Missing completion receipt", true);
+      }
+    } while (job.status !== "complete");
+  }
+
   async execute(job, ctx, run) {
     try {
       let buffered;
@@ -451,7 +602,9 @@ export class Transfers {
         if (await this.inspect(job, ctx)) { this.save(job); return; }
       } else {
         await (await this.native(job, ctx, "POST", "", { action: "check_upload", path: job.path, overwrite: job.overwrite })).body?.cancel();
-        if (job.size === null || job.sha256 === null) {
+        this.checkpoint(job, run);
+        if (job.origin) await this.prepareSource(job, ctx);
+        else if (job.size === null || job.sha256 === null) {
           job.status = "downloading";
           this.save(job);
           buffered = await this.consume(job, ctx, run, false);
@@ -460,12 +613,16 @@ export class Transfers {
         const prepared = await this.data(await this.native(job, ctx, "POST", "", {
           action: "upload", path: job.path, size: job.size, sha256: job.sha256, overwrite: job.overwrite,
         }));
-        if (!idPattern.test(prepared.id) || prepared.size !== job.size || prepared.sha256 !== job.sha256 || prepared.offset !== 0) broken("Invalid device upload initialization");
+        if (!object(prepared) || typeof prepared.id !== "string" || !idPattern.test(prepared.id) ||
+            prepared.status !== "ready" || prepared.stream_sha256 || prepared.size !== job.size ||
+            prepared.sha256 !== job.sha256 || prepared.offset !== 0) broken("Invalid device upload initialization");
+        if (job.origin) job.lan &&= prepared.lan_v1 === true;
         job.upload = prepared.id;
       }
       job.status = "running";
       this.save(job);
-      if (buffered) {
+      if (job.origin) await this.copyDevice(job, ctx, run);
+      else if (buffered) {
         // EOF, length and digest have already been checked. Empty files
         // still require a PUT to commit the staged destination.
         job.verified = true;
@@ -493,6 +650,8 @@ export class Transfers {
         }
       }
       this.save(job);
+    } finally {
+      await this.releaseSource(job, ctx);
     }
   }
 }

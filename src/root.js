@@ -78,7 +78,7 @@ export class Root {
     if (transfers) {
       this.tool.inputSchema.properties.file = receiveTool.inputSchema.properties.file;
       this.tool._meta = { ...this.tool._meta, "openai/fileParams": ["file"] };
-      this.tool.description += "\nReceive a selected file with receive_file JSON and the separate file input. Inspect jobs with transfer status/list/resume/cancel. File transfers require the account root.";
+      this.tool.description += "\nCopy between devices with transfer SOURCE DESTINATION or transfer JSON. Receive a selected file with receive_file JSON and the separate file input. Inspect jobs with transfer status/list/resume/cancel. File transfers require the account root.";
     }
     if (this.federation.config) this.tool.description += "\nUse ls /_shared for trusted relays. Access grants with /_shared/RELAY/NAME or /_users/OWNER@RELAY/~DEVICE/PATH. Only explicitly granted files support write or fixed exec without arguments.";
     sql.exec("CREATE TABLE IF NOT EXISTS root_sessions (id TEXT PRIMARY KEY, epoch TEXT, expires INTEGER, state TEXT)");

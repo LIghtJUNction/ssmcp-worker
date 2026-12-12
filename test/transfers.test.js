@@ -639,3 +639,190 @@ test("fixed Worker segment size applies to new jobs and a resumed job without ch
   assert.deepEqual(f.native.puts, [BLOCK_SIZE / 4, BLOCK_SIZE / 4, ...Array(6).fill(BLOCK_SIZE / 8), 1]);
   assert.deepEqual(f.native.target, f.bytes);
 });
+
+const from = "/_hosts/pc/files/source.bin";
+const to = "/_hosts/phone/transfers/file.bin";
+const secretOffer = { addr: "192.168.1.4:52221", cert: "Y2VydA==", key: "e".repeat(64),
+  additional: ["10.0.0.7:52222"] };
+
+function devicePair(t, bytes, options = {}) {
+  const f = setup(t, bytes);
+  const { ctx, native } = f;
+  native.peers.push({ name: "pc", session: "source-session" });
+  const send = ctx.send, id = "d".repeat(32), sha256 = digest(bytes);
+  const ranges = [], pulls = [];
+  let released = false;
+  ctx.send = async (peer, method, path, body, headers, signal, wire) => {
+    if (!native.peers.some(p => p.name === peer.name && p.session === peer.session)) return json({}, 503);
+    const spec = method === "POST" && JSON.parse(new TextDecoder().decode(body));
+    if (peer.name === "pc") {
+      if (method === "POST" && path === "/_/transfer") {
+        assert.deepEqual(spec, { action: "download", path: options.path ?? "/files/source.bin" });
+        return json({ id, status: "ready", sha256, size: bytes.length, offset: 0, lan_v1: !options.oldSource });
+      }
+      assert.equal(path, "/_/transfer/" + id);
+      if (method === "DELETE") { released = true; return new Response(null, { status: 204 }); }
+      if (method === "POST") {
+        assert.equal(spec.op, "offer");
+        assert.equal(spec.offset, native.stage.offset);
+        return json(secretOffer);
+      }
+      assert.equal(method, "GET");
+      const [start, end] = bytes.length ? headers.range.slice(6).split("-").map(Number) : [0, -1];
+      assert.ok(end - start + 1 <= BLOCK_SIZE);
+      ranges.push([start, end]);
+      const chunk = bytes.slice(start, end + 1);
+      const metadata = { etag: '"' + sha256 + '"', "content-length": String(chunk.length) };
+      if (bytes.length) metadata["content-range"] = "bytes " + start + "-" + end + "/" + bytes.length;
+      if (options.corruptRange) metadata["content-range"] = "bytes 0-9/10";
+      wire.uncompressed_bytes += chunk.length;
+      wire.payload_bytes += chunk.length;
+      return new Response(chunk, { status: bytes.length ? 206 : 200, headers: metadata });
+    }
+    if (spec.op === "pull") {
+      assert.equal(path, "/_/transfer/" + uploadID);
+      assert.deepEqual(spec.offer, secretOffer);
+      assert.equal(spec.offset, native.stage.offset);
+      const chunk = bytes.slice(spec.offset, spec.offset + spec.length);
+      pulls.push(chunk.length);
+      if (options.pull) return options.pull(chunk, f.append);
+      return f.append(chunk);
+    }
+    const result = await send(peer, method, path, body, headers);
+    if (spec.action === "upload" && result.ok) return json({ ...await result.json(), lan_v1: !options.oldTarget });
+    return result;
+  };
+  return Object.assign(f, { ranges, pulls, released: () => released,
+    async copy(command = "transfer " + from + " " + to) {
+      const result = await f.transfers.command(command, ctx);
+      assert.equal(result.isError, undefined, JSON.stringify(result));
+      await f.drain();
+      return f.status(result.structuredContent.id);
+    },
+  });
+}
+
+test("device job uses LAN segments without persisting offers or sending file bytes via Worker", async t => {
+  const f = devicePair(t, new Uint8Array(8 * BLOCK_SIZE + 37).fill(59), { path: "/files/猫 猫" });
+  const result = await f.copy("transfer " + JSON.stringify({ source: "/_hosts/pc/files/猫 猫", destination: to }));
+  assert.equal(result.kind, "device_transfer");
+  assert.equal(result.status, "complete");
+  assert.equal(result.transport, "lan");
+  assert.equal(result.lan_bytes, f.bytes.length);
+  assert.equal(result.sha256, digest(f.bytes));
+  assert.deepEqual(f.native.target, f.bytes);
+  assert.deepEqual(f.pulls, [8 * BLOCK_SIZE, 37]);
+  assert.deepEqual(f.ranges, []);
+  assert.deepEqual(f.native.puts, []);
+  assert.equal(f.released(), true);
+  assert.equal(result.wire.source.payload_bytes + result.wire.destination.payload_bytes, 0);
+  assert.ok(!JSON.stringify([result, f.privateJob(result.id)]).includes(secretOffer.key));
+  assert.equal((await f.transfers.command("transfer status " + result.id, { ...f.ctx, owner: "other" })).isError, true);
+});
+
+test("interrupted LAN pull rechecks the offset and relays only the remaining bounded ranges", async t => {
+  const f = devicePair(t, fixture(BLOCK_SIZE + 41), { pull(chunk, append) {
+    append(chunk.subarray(0, 19), false);
+    return json({}, 503);
+  } });
+  const result = await f.copy();
+  assert.equal(result.status, "complete");
+  assert.equal(result.transport, "mixed");
+  assert.equal(result.lan_bytes, 19);
+  assert.equal(result.wire.source.payload_bytes, f.bytes.length - 19);
+  assert.deepEqual(f.pulls, [f.bytes.length]);
+  assert.deepEqual(f.ranges, [[19, BLOCK_SIZE + 18], [BLOCK_SIZE + 19, BLOCK_SIZE + 40]]);
+  assert.deepEqual(f.native.target, f.bytes);
+});
+
+test("lost LAN commit reply resolves with HEAD, no duplicate PUT", async t => {
+  const f = devicePair(t, fixture(37), { pull(chunk, append) { append(chunk); throw Error("reply lost"); } });
+  const result = await f.copy();
+  assert.equal(result.status, "complete");
+  assert.equal(result.lan_bytes, f.bytes.length);
+  assert.deepEqual(f.ranges, []);
+  assert.deepEqual(f.native.target, f.bytes);
+});
+
+test("old peers, empty files and inaccessible LAN use normal relay transfers", async t => {
+  for (const options of [{ oldTarget: true }, { oldSource: true }, { pull: () => json({}, 503) }, { empty: true }]) {
+    const f = devicePair(t, fixture(options.empty ? 0 : 53), options);
+    const result = await f.copy();
+    assert.equal(result.status, "complete");
+    assert.equal(result.transport, "relay");
+    assert.equal(result.lan_bytes, 0);
+    assert.equal(f.pulls.length, options.pull ? 1 : 0);
+    assert.deepEqual(f.native.target, f.bytes);
+  }
+});
+
+test("device job rejects restricted roots, unsafe paths, unexpected ranges and unrecognized fields", async t => {
+  const f = devicePair(t, fixture(33), { oldSource: true, corruptRange: true });
+  for (const args of [from + " " + from, "/_hosts/pc/../x " + to, from + " /_users/me/x",
+    JSON.stringify({ source: from, destination: to, addr: secretOffer.addr })]) {
+    assert.equal((await f.transfers.command("transfer " + args, f.ctx)).isError, true);
+  }
+  assert.equal((await f.transfers.command("transfer " + from + " " + to, { ...f.ctx, restricted: true })).isError, true);
+  assert.equal(f.native.calls.length, 0);
+  assert.equal((await f.copy()).status, "failed");
+  assert.equal(f.native.target, undefined);
+  assert.equal(f.native.stage.cancelled, true);
+  assert.ok(f.released());
+});
+
+test("lost LAN pull briefly retries a busy HEAD before relaying only the missing suffix", async t => {
+  const f = devicePair(t, fixture(61), { pull(chunk, append) {
+    append(chunk.subarray(0, 23), false);
+    throw Error("lost reply");
+  } });
+  const send = f.ctx.send;
+  let checks = 0;
+  f.ctx.send = (...args) => args[1] === "HEAD" && ++checks === 1 ? json({}, 409) : send(...args);
+  const result = await f.copy();
+  assert.equal(result.status, "complete");
+  assert.equal(result.lan_bytes, 23);
+  assert.equal(checks, 2);
+  assert.deepEqual(f.ranges, [[23, 60]]);
+  assert.deepEqual(f.native.target, f.bytes);
+});
+
+test("device copy cancellation during an offer discards both tickets before pulling", async t => {
+  const f = devicePair(t, fixture(65));
+  const send = f.ctx.send, started = Promise.withResolvers(), release = Promise.withResolvers();
+  f.ctx.send = async (...args) => {
+    if (args[0].name === "pc" && args[1] === "POST" && args[2] !== "/_/transfer") {
+      started.resolve();
+      await release.promise;
+    }
+    return send(...args);
+  };
+  const reply = await f.transfers.command("transfer " + from + " " + to, f.ctx);
+  await started.promise;
+  const cancelled = f.transfers.command("transfer cancel " + reply.structuredContent.id, f.ctx);
+  release.resolve();
+  await f.drain();
+  assert.equal((await cancelled).structuredContent.status, "cancelled");
+  assert.equal(f.native.stage.cancelled, true);
+  assert.equal(f.released(), true);
+  assert.deepEqual(f.pulls, []);
+  assert.equal(f.native.target, undefined);
+});
+
+test("device copy resume stays tied to its original source session across restart", async t => {
+  const f = devicePair(t, fixture(44), { oldTarget: true });
+  f.native.beforePut = () => { throw Error("offline"); };
+  const first = await f.copy();
+  assert.equal(first.status, "paused");
+  f.native.beforePut = null;
+  f.native.peers[1].session = "another-session";
+  f.recover();
+  await f.transfers.command("transfer resume " + first.id, f.ctx);
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "paused");
+  assert.equal(f.native.target, undefined);
+  f.native.peers[1].session = "source-session";
+  await f.transfers.command("transfer resume " + first.id, f.ctx);
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "complete");
+  assert.deepEqual(f.native.target, f.bytes);
+});

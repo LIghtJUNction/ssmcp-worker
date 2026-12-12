@@ -127,6 +127,14 @@ SSMCP_MCP_TOKEN="$(sed -n 's/^SSMCP_MCP_TOKEN=//p' "$secrets")" \
 
 预期输出包含 `hello from SSMCP`。未指定设备的命令使用会话建立时的默认设备，优先选 `default`，其次按设备名字典序选择。访问多台设备时请显式使用 `/_hosts/设备名`。
 
+### 在设备间复制文件
+
+在账号根目录运行 `transfer /_hosts/light/transfers/a.bin /_hosts/my-phone/transfers/a.bin`。两个路径都要指向已配置的原生挂载。文件名包含空格时使用 `transfer {"source":"/_hosts/light/transfers/a b.bin","destination":"/_hosts/my-phone/transfers/a b.bin","overwrite":false}`。
+
+两端支持局域网传输时，Worker 通过现有设备连接协调每段最多 8 MiB 的 TLS 直传。设备需在同一私有 IPv4 子网内，接收方需能连到发送方的临时端口。连接中断后，Worker 先向接收方核实已写入的字节数，再按每块最多 1 MiB 转发剩余数据。旧版设备沿用中继传输。
+
+用 `transfer status ID` 查看结果。完成时 `transport` 为 `lan`、`mixed` 或 `relay`，分别表示全程直传、部分直传和全程中继。`lan_bytes` 是接收端确认的直传字节数。只有 `complete` 表示目标文件已经过长度和 SHA-256 校验并写入指定路径。
+
 ### 接收 ChatGPT 文件
 
 在账号根目录调用 `receive_file`，提供客户端选中的 `file` 和实际可写的 `destination`，例如 `/_hosts/phone/transfers/video.mp4`。客户端要求本地路径时，传入已存在文件的绝对路径。平台会把它转换成临时 HTTPS 文件引用。也可以调用带独立 `file` 参数的 `shell`，将命令写为 `receive_file {"destination":"/_hosts/phone/transfers/video.mp4"}`。
