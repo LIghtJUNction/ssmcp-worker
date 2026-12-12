@@ -124,7 +124,10 @@ export class Exchange {
           countFrame(destination, frame, bytes);
         }
       }
-      this.socket.send(new Uint8Array());
+      // A GET is complete at Content-Length: 0. Keep the publisher's
+      // read half open until the whole response has crossed the edge.
+      // Otherwise a fast publisher can close TCP with frames still in flight.
+      if (!this.source) this.socket.send(new Uint8Array());
     } catch {
       this.fail(502, "publisher disconnected");
     }

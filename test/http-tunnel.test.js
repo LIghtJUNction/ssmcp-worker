@@ -206,8 +206,12 @@ test("only internal transfer GET forwards Range and records response frames", as
   assert.match(head(upload), /\r\nrange: bytes=7-9\r\n/);
   for (const path of ["/", "/_/fs", upload + "?x"]) assert.doesNotMatch(head(path), /\r\nrange:/);
   const wire = { payload_bytes: 0, uncompressed_bytes: 0, compressed_blocks: 0 };
-  const exchange = new Exchange({ send() {}, close() {} }, request, () => {}, transferCodec(wasm, true, "GET", upload));
+  const sent = [], closed = [];
+  const socket = { send(frame) { sent.push(frame); }, close(code) { closed.push(code); } };
+  const exchange = new Exchange(socket, request, () => {}, transferCodec(wasm, true, "GET", upload));
   const response = exchange.send(requestBytes(request, upload, new Uint8Array()), wire);
+  assert.equal(sent.some(frame => frame.byteLength === 0), false);
+  assert.deepEqual(closed, []);
   const raw = encode("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 7-9/10\r\nContent-Length: 3\r\n\r\nabc");
   const encoded = codec()(raw, true);
   exchange.receive(encoded.buffer);
@@ -215,6 +219,7 @@ test("only internal transfer GET forwards Range and records response frames", as
   assert.equal(reply.status, 206);
   assert.equal(reply.headers.get("content-range"), "bytes 7-9/10");
   assert.equal(await new Response(reply.body).text(), "abc");
+  assert.deepEqual(closed, [1000]);
   assert.equal(wire.payload_bytes, encoded.byteLength);
   assert.equal(wire.uncompressed_bytes, raw.byteLength);
 });
