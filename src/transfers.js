@@ -355,7 +355,8 @@ export class Transfers {
         response = await this.native(job, ctx, "HEAD", "/" + job.upload);
         break;
       } catch (error) {
-        if (!(error instanceof BusyError) || job.lanEnd === undefined || attempt >= 20 || this.clock() >= job.expires) throw error;
+        const retries = error instanceof BusyError ? 20 : 2;
+        if (!job.origin || !error.retry || attempt >= retries || this.clock() >= job.expires) throw error;
         await new Promise(resolve => setTimeout(resolve, 100));
       }
     }
@@ -600,7 +601,25 @@ export class Transfers {
       }
     }
     job.received += bytes.length;
-    await this.uploadBlock(job, ctx, run, bytes);
+    const start = job.offset, end = start + bytes.length;
+    for (let attempt = 0; ; attempt++) {
+      const previous = job.offset;
+      try {
+        await this.uploadBlock(job, ctx, run, bytes.subarray(previous - start));
+        return;
+      } catch (error) {
+        this.checkpoint(job, run);
+        if (error instanceof TransferError && !error.retry) throw error;
+        // A dropped acknowledgement does not tell us which bytes reached disk.
+        // Confirm the exact offset before retrying with the buffered suffix.
+        const complete = await this.inspect(job, ctx);
+        if (job.offset < previous || job.offset > end) broken("Unexpected destination offset after relay interruption");
+        this.save(job);
+        if (complete || (job.offset === end && end < job.size)) return;
+        if (attempt === 2) throw error;
+        await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+      }
+    }
   }
 
   async copyDevice(job, ctx, run) {

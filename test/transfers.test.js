@@ -844,3 +844,20 @@ test("truncated publisher GET shrinks the range before any destination write", a
   assert.equal(done.received_bytes, f.bytes.length);
   assert.deepEqual(f.native.target, f.bytes);
 });
+
+test("device relay resolves a lost PUT receipt before sending only its suffix", async t => {
+  const f = devicePair(t, fixture(777), { oldSource: true });
+  let partial = false;
+  f.native.beforePut = (body, append) => {
+    if (partial) return;
+    partial = true;
+    append(body.subarray(0, 275), false);
+    throw Error("lost reply");
+  };
+  f.native.afterPut = () => { throw Error("final reply lost"); };
+  const result = await f.copy();
+  assert.equal(result.status, "complete");
+  assert.deepEqual(f.ranges, [[0, 776]]);
+  assert.equal(result.lan_bytes, 0);
+  assert.deepEqual(f.native.target, f.bytes);
+});
