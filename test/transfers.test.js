@@ -731,7 +731,7 @@ test("interrupted LAN pull rechecks the offset and relays only the remaining bou
   assert.equal(result.lan_bytes, 19);
   assert.equal(result.wire.source.payload_bytes, f.bytes.length - 19);
   assert.deepEqual(f.pulls, [f.bytes.length]);
-  assert.deepEqual(f.ranges, [[19, BLOCK_SIZE + 18], [BLOCK_SIZE + 19, BLOCK_SIZE + 40]]);
+  assert.deepEqual(f.ranges, [[19, BLOCK_SIZE / 2 + 18], [BLOCK_SIZE / 2 + 19, BLOCK_SIZE + 18], [BLOCK_SIZE + 19, BLOCK_SIZE + 40]]);
   assert.deepEqual(f.native.target, f.bytes);
 });
 
@@ -824,5 +824,23 @@ test("device copy resume stays tied to its original source session across restar
   await f.transfers.command("transfer resume " + first.id, f.ctx);
   await f.drain();
   assert.equal((await f.status(first.id)).status, "complete");
+  assert.deepEqual(f.native.target, f.bytes);
+});
+
+test("truncated publisher GET shrinks the range before any destination write", async t => {
+  const f = devicePair(t, fixture(BLOCK_SIZE + 11), { oldSource: true });
+  const send = f.ctx.send;
+  let failed = false;
+  f.ctx.send = async (...args) => {
+    const reply = await send(...args);
+    if (args[1] !== "GET" || failed) return reply;
+    failed = true;
+    const stream = new ReadableStream({ start(controller) { controller.error(Error("disconnected")); } });
+    return new Response(stream, { status: 206, headers: reply.headers });
+  };
+  const done = await f.copy();
+  assert.equal(done.status, "complete");
+  assert.deepEqual(f.ranges.slice(0, 2), [[0, BLOCK_SIZE / 2 - 1], [0, BLOCK_SIZE / 4 - 1]]);
+  assert.equal(done.received_bytes, f.bytes.length);
   assert.deepEqual(f.native.target, f.bytes);
 });

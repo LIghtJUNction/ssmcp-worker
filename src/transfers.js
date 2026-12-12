@@ -426,7 +426,7 @@ export class Transfers {
     } else if (this.config.adaptive_segments && length === job.segment) {
       const elapsed = this.millis() - started;
       if (elapsed > 3000) job.segment = Math.max(MIN_BLOCK_SIZE, job.segment / 2);
-      else if (elapsed < 750) job.segment = Math.min(BLOCK_SIZE, job.segment * 2);
+      else if (elapsed < 750) job.segment = Math.min(job.readLimit ?? BLOCK_SIZE, job.segment * 2);
     }
     if (receipt.status === "complete") {
       job.status = "complete";
@@ -560,8 +560,7 @@ export class Transfers {
     }
   }
 
-  async relayBlock(job, ctx, run) {
-    const length = Math.min(job.segment, job.size - job.offset);
+  async readRange(job, ctx, run, length) {
     // A full but uncommitted stage still needs a final empty PUT. Recheck
     // the source snapshot with a one-byte probe (plain GET for empty files).
     const start = length ? job.offset : 0;
@@ -577,10 +576,31 @@ export class Transfers {
       await response.body?.cancel();
       broken("Device source range or digest changed");
     }
-    const bytes = await readLimited(response, count);
+    const bytes = await readLimited(response, count).catch(() => null);
     if (!bytes || bytes.length !== count) broken("Incomplete source block", true);
-    job.received += length;
-    await this.uploadBlock(job, ctx, run, length ? bytes : empty);
+    return length ? bytes : empty;
+  }
+
+  async relayBlock(job, ctx, run) {
+    // A one-shot publisher socket can close partway through a large GET.
+    // Retry only the read. Never replay a PUT with an unknown write offset.
+    let bytes;
+    for (let attempt = 0; ; attempt++) {
+      this.checkpoint(job, run);
+      try {
+        bytes = await this.readRange(job, ctx, run, Math.min(job.segment, job.size - job.offset));
+        break;
+      } catch (error) {
+        if (!error.retry || attempt === 3) throw error;
+        if (this.config.adaptive_segments) {
+          job.readLimit = Math.max(MIN_BLOCK_SIZE, Math.floor(job.segment / 2));
+          job.segment = job.readLimit;
+        }
+        await new Promise(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+      }
+    }
+    job.received += bytes.length;
+    await this.uploadBlock(job, ctx, run, bytes);
   }
 
   async copyDevice(job, ctx, run) {
@@ -616,7 +636,13 @@ export class Transfers {
         if (!object(prepared) || typeof prepared.id !== "string" || !idPattern.test(prepared.id) ||
             prepared.status !== "ready" || prepared.stream_sha256 || prepared.size !== job.size ||
             prepared.sha256 !== job.sha256 || prepared.offset !== 0) broken("Invalid device upload initialization");
-        if (job.origin) job.lan &&= prepared.lan_v1 === true;
+        if (job.origin) {
+          job.lan &&= prepared.lan_v1 === true;
+          if (this.config.adaptive_segments) {
+            job.readLimit = BLOCK_SIZE / 2;
+            job.segment = Math.min(job.segment, job.readLimit);
+          }
+        }
         job.upload = prepared.id;
       }
       job.status = "running";
