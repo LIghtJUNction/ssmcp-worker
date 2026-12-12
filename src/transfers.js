@@ -387,7 +387,12 @@ export class Transfers {
     const reader = response.body?.getReader();
     const hash = createHash("sha256");
     let total = 0, used = 0, lastByte;
-    const block = new Uint8Array(this.config.adaptive_segments ? BLOCK_SIZE : job.segment);
+    // Keep at most one block in memory. A discovery pass that fits can
+    // supply the actual upload without reopening a temporary source URL.
+    const length = expected ?? (declared === null ? BLOCK_SIZE : Number(declared));
+    const limit = this.config.adaptive_segments ? BLOCK_SIZE : job.segment;
+    const block = new Uint8Array(uploading ? Math.min(limit, length - job.offset)
+      : length <= BLOCK_SIZE ? length : 0);
     job.received = 0;
     try {
       for (;;) {
@@ -401,7 +406,9 @@ export class Transfers {
         if (total > MAX_FILE_SIZE || (expected !== null && total > expected)) broken("File source exceeds expected_size or the 8 GiB limit");
         hash.update(value);
         job.received = total;
-        if (uploading) {
+        if (!uploading) {
+          if (total <= block.length) block.set(value, begin);
+        } else {
           // Keep the last byte until EOF and digest verification. Even a valid
           // expected prefix must never publish if the source has trailing data.
           if (total === job.size && value.length) lastByte = value[value.length - 1];
@@ -423,17 +430,23 @@ export class Transfers {
       if ((declared !== null && Number(declared) !== total) || (expected !== null && expected !== total)) broken("File source length differs from expected_size");
       const expectedHash = uploading ? job.sha256 : job.expected_sha256;
       if (expectedHash !== null && digest !== expectedHash) broken("File source SHA-256 differs from expected_sha256");
-      if (!uploading) { job.size = total; job.sha256 = digest; this.save(job); return; }
+      if (!uploading) {
+        job.size = total;
+        job.sha256 = digest;
+        this.save(job);
+        return total <= block.length ? block.subarray(0, total) : null;
+      }
       job.verified = true;
-      if (used) await this.uploadBlock(job, ctx, run, block.subarray(0, used));
-      if (job.offset < job.size) await this.uploadBlock(job, ctx, run, Uint8Array.of(lastByte));
-      else if (job.status !== "complete") await this.uploadBlock(job, ctx, run, empty);
-      if (job.status !== "complete") broken("Device did not confirm the completed upload", true);
+      // The tail has room for the withheld byte. Commit it in the same PUT
+      // after validation, or send an empty PUT to finalize a full offset.
+      if (job.offset < job.size) block[used++] = lastByte;
+      await this.uploadBlock(job, ctx, run, block.subarray(0, used));
     } finally { if (reader) await reader.cancel().catch(() => {}); }
   }
 
   async execute(job, ctx, run) {
     try {
+      let buffered;
       if (job.upload) {
         if (await this.inspect(job, ctx)) { this.save(job); return; }
       } else {
@@ -441,7 +454,7 @@ export class Transfers {
         if (job.size === null || job.sha256 === null) {
           job.status = "downloading";
           this.save(job);
-          await this.consume(job, ctx, run, false);
+          buffered = await this.consume(job, ctx, run, false);
         }
         this.checkpoint(job, run);
         const prepared = await this.data(await this.native(job, ctx, "POST", "", {
@@ -452,7 +465,17 @@ export class Transfers {
       }
       job.status = "running";
       this.save(job);
-      await this.consume(job, ctx, run, true);
+      if (buffered) {
+        // EOF, length and digest have already been checked. Empty files
+        // still require a PUT to commit the staged destination.
+        job.verified = true;
+        do {
+          await this.uploadBlock(job, ctx, run, buffered.subarray(job.offset, job.offset + job.segment));
+        } while (job.offset < job.size);
+      } else {
+        await this.consume(job, ctx, run, true);
+      }
+      if (job.status !== "complete") broken("Device did not confirm the completed upload", true);
       job.error = null;
       this.save(job);
     } catch (error) {

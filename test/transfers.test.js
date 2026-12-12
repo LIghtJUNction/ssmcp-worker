@@ -175,13 +175,74 @@ test("multi-segment binary publishes exact bytes and never exposes source secret
   assert.equal(result.offset, f.bytes.length);
   assert.equal(result.sha256, digest(f.bytes));
   assert.deepEqual(f.native.target, f.bytes);
-  assert.deepEqual(f.native.puts, [BLOCK_SIZE, BLOCK_SIZE, 52, 1]);
+  assert.deepEqual(f.native.puts, [BLOCK_SIZE, BLOCK_SIZE, 53]);
   assert.equal(f.native.fetches, 1);
   assert.doesNotMatch(JSON.stringify([first, result]), /private-url-token|private-id|files\.example/);
   assert.equal(f.privateJob(first.id).url, undefined);
 });
 
-test("unknown metadata is computed with bounded two-pass streaming", async t => {
+test("a verified tail needs one PUT, including exact segment boundaries", async t => {
+  for (const size of [1, 15, BLOCK_SIZE, BLOCK_SIZE + 1, BLOCK_SIZE + 2]) {
+    const bytes = fixture(size);
+    const f = setup(t, bytes, { source: () => stream([bytes.subarray(0, size - 1), bytes.subarray(size - 1)]) });
+    const first = await f.start();
+    await f.drain();
+    assert.equal((await f.status(first.id)).status, "complete");
+    assert.deepEqual(f.native.puts, size <= BLOCK_SIZE ? [size] : [BLOCK_SIZE, size - BLOCK_SIZE]);
+    assert.deepEqual(f.native.target, bytes);
+  }
+});
+
+test("metadata discovery reuses a verified block, including empty and boundary inputs", async t => {
+  for (const size of [0, 1, 513, BLOCK_SIZE, BLOCK_SIZE + 1]) {
+    const bytes = fixture(size);
+    const f = setup(t, bytes, { source: () => stream([bytes.subarray(0, 37), bytes.subarray(37)]) });
+    const first = await f.start({ expected_size: undefined, expected_sha256: undefined });
+    await f.drain();
+    const result = await f.status(first.id);
+    assert.equal(result.status, "complete");
+    assert.equal(result.sha256, digest(bytes));
+    assert.equal(result.source_verified, true);
+    assert.equal(f.native.fetches, size <= BLOCK_SIZE ? 1 : 2);
+    if (size <= BLOCK_SIZE) assert.deepEqual(f.native.puts, [size]);
+    assert.deepEqual(f.native.target, bytes);
+  }
+});
+
+test("verified in-memory uploads respect fixed segments and resume without persisting file contents", async t => {
+  const bytes = fixture(300000);
+  const f = setup(t, bytes, {
+    config: { adaptive_segments: false, segment_kib: 128 },
+    source: () => stream([bytes], { "content-length": String(bytes.length) }),
+  });
+  f.native.beforePut = () => {
+    if (f.native.puts.length === 2) throw Error("connection interrupted");
+  };
+  const first = await f.start({ expected_size: undefined });
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "paused");
+  assert.deepEqual(f.native.puts, [131072, 131072]);
+  assert.equal(f.native.fetches, 1);
+  assert.ok(JSON.stringify(f.privateJob(first.id)).length < 4096);
+  f.recover();
+  await f.transfers.command("transfer resume " + first.id, f.ctx);
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "complete");
+  assert.equal(f.native.fetches, 2);
+  assert.deepEqual(f.native.target, bytes);
+});
+
+test("one-use sources with only a known length need no replay", async t => {
+  const bytes = fixture(4095);
+  const f = setup(t, bytes, { source: n => n === 1 ? stream([bytes]) : new Response(null, { status: 410 }) });
+  const first = await f.start({ expected_sha256: undefined });
+  await f.drain();
+  assert.equal((await f.status(first.id)).status, "complete");
+  assert.equal(f.native.fetches, 1);
+  assert.deepEqual(f.native.target, bytes);
+});
+
+test("larger files with unknown metadata use bounded two-pass streaming", async t => {
   const f = setup(t);
   const first = await f.start({ expected_size: undefined, expected_sha256: undefined });
   await f.drain();
@@ -495,7 +556,7 @@ test("slow acknowledgements shrink PUTs, fast acknowledgements recover within bo
   assert.equal(result.status, "complete");
   assert.equal(result.segment_bytes, BLOCK_SIZE);
   assert.deepEqual(f.native.puts, [BLOCK_SIZE, BLOCK_SIZE / 2, BLOCK_SIZE / 4, BLOCK_SIZE / 8,
-    BLOCK_SIZE / 8, BLOCK_SIZE / 4, BLOCK_SIZE / 2, BLOCK_SIZE, BLOCK_SIZE / 4, 1]);
+    BLOCK_SIZE / 8, BLOCK_SIZE / 4, BLOCK_SIZE / 2, BLOCK_SIZE, BLOCK_SIZE / 4 + 1]);
   assert.deepEqual(f.native.target, f.bytes);
 });
 
@@ -518,14 +579,15 @@ test("only file PUTs update tunnel counters, including an interrupted attempt ac
   const zero = { payload_bytes: 0, uncompressed_bytes: 0, compressed_blocks: 0 };
   assert.deepEqual(first.wire, { source: zero, destination: zero });
   assert.deepEqual(paused.wire.source, zero);
-  assert.equal(paused.wire.destination.payload_bytes, 106);
+  assert.deepEqual(f.native.puts, [97]);
+  assert.equal(paused.wire.destination.payload_bytes, 107);
   f.native.beforePut = null;
   f.recover();
   await f.transfers.command("transfer resume " + first.id, f.ctx);
   await f.drain();
   const resumed = await f.status(first.id);
   assert.equal(resumed.status, "complete");
-  assert.deepEqual(resumed.wire.destination, { payload_bytes: 223, uncompressed_bytes: 223, compressed_blocks: 0 });
+  assert.deepEqual(resumed.wire.destination, { payload_bytes: 214, uncompressed_bytes: 214, compressed_blocks: 0 });
   assert.equal(resumed.offset, 97);
 });
 
