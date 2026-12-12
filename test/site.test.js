@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { githubCode, site } from "../src/site.js";
+import { deviceForm, githubCode, page, site } from "../src/site.js";
 
 function visit(path, method = "GET", webOwner = null) {
   const url = new URL(path, "https://relay.example.org");
@@ -55,4 +55,31 @@ test("home offers account sign-in and shows only a verified, escaped web owner",
   assert.match(signedIn, /已登录：<strong>&lt;owner&gt;<\/strong>/);
   assert.match(signedIn, /管理通行密钥/);
   assert.doesNotMatch(signedIn, /网页未登录|<owner>/);
+});
+
+test("only current static asset URLs get a long cache lifetime", async () => {
+  const home = await visit("/").text();
+  const guide = await visit("/guide").text();
+  const links = home.match(/\/(?:site\.css|copy\.js)\?v=[a-f0-9]{16}/g);
+  assert.equal(links.length, 2);
+  for (const href of links) {
+    const [path] = href.split("?");
+    assert.ok(guide.includes(href));
+    const asset = visit(href);
+    assert.equal(asset.headers.get("Cache-Control"), "public, max-age=31536000, immutable");
+    assert.equal(await asset.text(), await visit(path).text());
+    assert.equal(visit(href, "HEAD").body, null);
+    assert.equal(visit(path).headers.get("Cache-Control"), "no-cache");
+    assert.equal(visit(path + "?v=old").headers.get("Cache-Control"), "no-cache");
+  }
+  assert.equal(visit("/").headers.get("Cache-Control"), "no-store");
+  assert.equal(visit("/guide").headers.get("Cache-Control"), "no-store");
+});
+
+test("device entry needs no script and verification retains copy and return handling", async () => {
+  assert.doesNotMatch(await page("连接新设备", deviceForm).text(), /<script/);
+  assert.match(await page("验证", githubCode("1234-ABCD")).text(), /src="\/copy\.js\?v=/);
+  const home = await visit("/").text();
+  assert.equal(home.match(/name="user_code"/g).length, 1);
+  assert.equal(home.match(/href="\/account\/admin"/g).length, 1);
 });

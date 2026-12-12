@@ -1,127 +1,166 @@
-// Match the shared layout in LIghtJUNction/meter, src/site.css.
+import { createHash } from "node:crypto";
+
 const css = `:root {
   color-scheme: light dark;
-  --page: #faf9f6;
-  --ink: #25241f;
-  --text: #4e4b43;
-  --muted: #6b685e;
-  --line: #dedbd2;
-  --code: #f0eee8;
-  --hover: #f1efe9;
+  --page: #fff;
+  --ink: #141b1c;
+  --text: #485356;
+  --muted: #576569;
+  --line: #dfe6e5;
+  --soft: #f3f6f6;
+  --accent: #006b59;
+  --tint: #e2f5ee;
+  --danger: #a72e3d;
   --mono: ui-monospace, "SFMono-Regular", Consolas, monospace;
-  --serif: "Noto Serif CJK SC", "Songti SC", "STSong", SimSun, ui-serif, Georgia, serif;
-  --gutter: clamp(1.4rem, 5vw, 3.5rem);
+  --gutter: clamp(1.2rem, 5vw, 4rem);
 }
-
 @media (prefers-color-scheme: dark) {
   :root {
-    --page: #191917;
-    --ink: #e9e7e1;
-    --text: #d0cdc3;
-    --muted: #aba79c;
-    --line: #3d3b35;
-    --code: #23231f;
-    --hover: #22221e;
+    --page: #0c1011;
+    --ink: #eff4f3;
+    --text: #bdc8c8;
+    --muted: #99aaaa;
+    --line: #293536;
+    --soft: #171e20;
+    --accent: #69dfbf;
+    --tint: #15372f;
+    --danger: #ff99a1;
   }
 }
-
-body { margin: 0; color: var(--ink); background: var(--page); font: 1rem/1.8 system-ui, sans-serif; }
-a { color: inherit; text-decoration-color: var(--muted); text-underline-offset: .24em; }
-a:hover { text-decoration-color: currentColor; }
-:focus-visible { outline: 1px solid var(--ink); outline-offset: 5px; }
-
-.masthead {
+* { box-sizing: border-box; }
+body {
+  margin: 0 auto;
+  max-width: 72rem;
+  padding: 0 var(--gutter);
+  color: var(--ink);
+  background: var(--page);
+  font: 1rem/1.65 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; text-underline-offset: .24em; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+a, button, summary { touch-action: manipulation; }
+.masthead, nav, .actions, .entry, .snippet, form {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
+  gap: .65rem;
+}
+.masthead {
   justify-content: space-between;
-  gap: .35rem 1.25rem;
-  max-width: 62rem;
-  margin: 0 auto;
-  padding: clamp(1.75rem, 5vw, 3.5rem) var(--gutter) 0;
+  gap: 0 1rem;
+  padding-block: clamp(.75rem, 2vw, 1.5rem);
 }
-.wordmark {
-  font: 650 1.12rem var(--mono);
-  letter-spacing: .025em;
-  text-decoration: none;
+.wordmark { color: var(--ink); font: 700 1.15rem var(--mono); letter-spacing: .035em; }
+.wordmark::before { content: ">_"; color: var(--accent); margin-right: .55rem; }
+nav { gap: 0 clamp(1rem, 3vw, 2rem); font-size: .9rem; }
+nav a, .wordmark, .actions a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+nav a { color: var(--text); }
+nav a:hover { color: var(--accent); }
+main { padding: clamp(2rem, 8vw, 6rem) 0 4rem; }
+h1, h2, p { margin: 0; }
+h1, h2 { font-weight: 620; line-height: 1.25; text-wrap: balance; }
+h1 { font-size: clamp(2rem, 4vw, 2.65rem); letter-spacing: -.035em; }
+h2 { font-size: 1.25rem; }
+p { color: var(--text); margin-top: .8rem; }
+.hero, .setup {
+  display: grid;
+  grid-template-columns: minmax(0, 1.16fr) minmax(0, 1fr);
+  gap: clamp(2rem, 7vw, 6rem);
+  align-items: center;
 }
-.masthead nav { display: flex; flex-wrap: wrap; gap: 0 clamp(.95rem, 3vw, 1.7rem); }
-.masthead nav a {
-  padding-block: .35rem;
-  color: var(--muted);
-  font-size: .84rem;
-  text-decoration: none;
-  white-space: nowrap;
-}
-.masthead nav a:hover, .masthead nav :focus-visible { color: var(--ink); text-decoration: underline; }
-
-main {
-  max-width: 40rem;
-  margin: 0 auto;
-  padding: clamp(3.5rem, 11vw, 9rem) var(--gutter) clamp(5rem, 13vw, 10rem);
-}
-h1, h2 { font-family: var(--serif); line-height: 1.24; }
-h1 {
-  margin: 0;
-  font-size: clamp(2.2rem, 5vw, 3.8rem);
-  font-weight: 650;
-  letter-spacing: -.045em;
-  text-wrap: balance;
-}
-p { color: var(--text); margin: .8rem 0 0; overflow-wrap: anywhere; }
-.intro {
-  max-width: 34rem;
-  margin-top: 1.65rem;
-  font-size: clamp(1rem, 2vw, 1.12rem);
-  line-height: 1.9;
-}
-main section {
-  margin-top: clamp(2.5rem, 7vw, 4.5rem);
-  padding-top: clamp(1.35rem, 3vw, 2rem);
+.hero h1 { font-size: clamp(2.25rem, 4.6vw, 3.55rem); }
+.hero p { max-width: 28rem; margin: 1.35rem 0 1.65rem; line-height: 1.8; font-size: 1.06rem; }
+.hero code { font-size: clamp(.82rem, 1.7vw, .93rem); }
+.diagram { width: 100%; color: var(--ink); }
+.setup {
+  align-items: start;
+  padding-top: clamp(2rem, 5vw, 3rem);
+  margin-top: clamp(3rem, 7vw, 6rem);
   border-top: 1px solid var(--line);
 }
-h2 { margin: 0; font-size: 1.45rem; font-weight: 650; }
+.setup form { margin-top: .8rem; }
+.setup p, label { color: var(--text); font-size: .94rem; }
+.actions { margin-top: .65rem; gap: .2rem 1.5rem; font-size: .95rem; }
+.actions a { font-weight: 550; }
+.account main { max-width: 42rem; margin: auto; padding-top: clamp(2rem, 6vw, 5rem); }
+.account section { margin-top: 2.2rem; border-top: 1px solid var(--line); padding-top: 2rem; }
+.account main > h2 { margin-top: 2.3rem; }
 code, strong, input { font-family: var(--mono); }
-code { font-size: .9em; }
-.account main { padding-top: clamp(2.8rem, 7vw, 6rem); }
-.account h1 { font-size: clamp(2rem, 5vw, 3rem); overflow-wrap: anywhere; }
-.account h2 { margin-top: 2.3rem; }
-form, .snippet, .entry { display: flex; align-items: center; flex-wrap: wrap; gap: .7rem; }
-form, .snippet { margin-top: 1.25rem; }
-.entry { width: 100%; }
-input, button {
-  box-sizing: border-box;
-  min-height: 2.75rem;
+code { font-size: .93em; }
+main > strong, .snippet strong { font-size: 1.55rem; letter-spacing: .06em; user-select: all; }
+main > strong { display: block; margin-top: 1rem; }
+form, .snippet { margin-top: 1.2rem; }
+.entry { width: 100%; margin-top: .35rem; max-width: 23rem; }
+input, textarea, button, #github-device {
+  min-height: 2.85rem;
   max-width: 100%;
-  padding: .38rem .85rem;
+  border-radius: .65rem;
+  padding: .5rem 1rem;
+  border: 1px solid var(--line);
+  background: var(--page);
   color: var(--ink);
-  background: transparent;
-  border: 1px solid var(--muted);
-  border-radius: .15rem;
 }
-textarea { box-sizing: border-box; width: 100%; padding: .8rem; resize: vertical;
-  font: .94rem/1.55 var(--mono); color: var(--ink); background: var(--page); border: 1px solid var(--line); }
-input[name=skill] { width: 16ch; text-transform: none; letter-spacing: normal; font-size: 1rem; }
-input { font-size: 1.12rem; letter-spacing: .08em; width: 11ch; box-sizing: content-box; min-height: 1.9rem; text-transform: uppercase; }
-button { font: inherit; cursor: pointer; }
-#github-device { display: inline-flex; align-items: center; min-height: 2.75rem; padding: .2rem 1rem;
-  background: var(--ink); color: var(--page); text-decoration: none; border-radius: .15rem; }
+input[name=user_code] {
+  font-size: 1.1rem;
+  letter-spacing: .09em;
+  text-transform: uppercase;
+  width: 10ch;
+  min-width: 0;
+  flex: 1;
+}
+input::placeholder { color: var(--muted); opacity: 1; }
+input[name=skill] { font-size: 1rem; width: 18ch; }
+textarea { width: 100%; resize: vertical; font: 1rem/1.55 var(--mono); padding: .9rem; }
+button, summary { cursor: pointer; }
+summary { display: list-item; padding-block: .6rem; color: var(--text); }
+details { margin-top: 1rem; }
+details form { margin-top: .5rem; }
+button, #github-device {
+  font: 550 .95rem/1.4 system-ui, sans-serif;
+  background: var(--ink);
+  color: var(--page);
+  border-color: transparent;
+}
+button:disabled { opacity: .55; cursor: default; }
+button[value=deny], button[value=logout], main:has(#github-device) form button {
+  color: var(--text);
+  background: var(--soft);
+}
+button[value=reset], button[value=clear-keys] { color: var(--danger); background: var(--soft); }
+#github-device { display: inline-flex; align-items: center; margin-top: .4rem; }
 #github-note { font-size: .94rem; color: var(--muted); }
-main:has(#github-device) form button { border: none; padding-inline: 0; text-decoration: underline; text-underline-offset: .25em; }
-button:hover { background: var(--hover); }
-button[value=deny] { border-color: transparent; }
-.snippet { background: var(--code); border-left: 2px solid var(--line); padding: .4rem 1rem; flex-wrap: nowrap; }
-.snippet > :first-child { flex: 1; overflow-wrap: anywhere; white-space: pre-wrap; user-select: all; }
-.snippet button { color: var(--muted); font-size: .85rem; padding-inline: .4rem; border: 0; flex: none; }
-.snippet button:hover { color: var(--ink); text-decoration: underline; text-underline-offset: .25em; }
-strong { font-size: 1.6rem; letter-spacing: .05em; }
-dl { display: grid; gap: .5rem 1.5rem; grid-template-columns: auto 1fr; }
+.snippet { background: var(--soft); padding: .45rem .55rem .45rem 1.1rem; border-radius: .9rem; flex-wrap: nowrap; }
+.snippet > :first-child { flex: 1; min-width: 0; white-space: pre-wrap; user-select: all; }
+.snippet button { flex: none; padding-inline: .9rem; background: var(--tint); color: var(--accent); font-size: .9rem; }
+@media (hover: hover) {
+  button:enabled:hover, #github-device:hover { color: var(--page); background: var(--accent); text-decoration: none; }
+  button:is([value=reset], [value=clear-keys]):hover { background: var(--danger); }
+}
+dl { display: grid; gap: .75rem 1.5rem; grid-template-columns: auto minmax(0, 1fr); }
 dt { color: var(--muted); }
-.devices { grid-template-columns: minmax(0, 1fr) auto; overflow-wrap: anywhere; }
-dd { margin: 0; font-family: var(--mono); overflow-wrap: anywhere; }
+dd { margin: 0; font-family: var(--mono); }
+.devices { grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding-block: .5rem; }
+.devices dt { color: var(--ink); font-family: var(--mono); }
+.devices dt::before { display: inline-block; content: ""; border-radius: 50%; background: var(--accent); width: .5rem; height: .5rem; margin: 0 .65rem .09rem 0; }
+.devices dd { color: var(--text); font: .9rem/1.6 system-ui, sans-serif; }
+@media (max-width: 46rem) {
+  .diagram { display: none; }
+  .hero, .setup { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .hero p { margin: 1rem 0 1.4rem; font-size: 1rem; }
+  .hero code { font-size: clamp(.8rem, 3.7vw, .93rem); }
+  .setup, .setup section + section { margin-top: 2rem; padding-top: 1.8rem; }
+  .setup section + section { border-top: 1px solid var(--line); }
+  .snippet { gap: .4rem; padding-inline-start: .8rem; }
+  .snippet button { padding-inline: .65rem; }
+  .snippet strong { font-size: 1.24rem; }
+  .account nav { width: 100%; justify-content: space-between; }
+}
 `;
 
 const copyScript = `for (const button of document.querySelectorAll(".snippet button")) {
+  let reset;
   button.hidden = false;
   button.onclick = async () => {
     const text = button.previousElementSibling;
@@ -132,7 +171,8 @@ const copyScript = `for (const button of document.querySelectorAll(".snippet but
       window.getSelection().selectAllChildren(text);
       button.textContent = "请手动复制";
     }
-    setTimeout(() => button.textContent = "复制", 2200);
+    clearTimeout(reset);
+    reset = setTimeout(() => button.textContent = "复制", 2200);
   };
 }
 
@@ -173,6 +213,53 @@ if (github) {
   });
 }`;
 
+// Only content-addressed static assets may outlive a deployment in the browser.
+function asset(path, type, body) {
+  const version = createHash("sha256").update(body).digest("hex").slice(0, 16);
+  const href = path + "?v=" + version;
+  return {
+    href,
+    serve(request, url) {
+      const current = url.pathname + url.search === href;
+      return new Response(request.method === "HEAD" ? null : body, { headers: {
+        "Content-Type": type + "; charset=utf-8",
+        "Cache-Control": current ? "public, max-age=31536000, immutable" : "no-cache",
+      } });
+    },
+  };
+}
+
+const styles = asset("/site.css", "text/css", css);
+const copy = asset("/copy.js", "text/javascript", copyScript);
+
+const diagram = `<svg class="diagram" viewBox="0 0 380 244" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">
+  <defs>
+    <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="8" cy="8" r="1.05" fill="var(--line)" stroke="none"/>
+    </pattern>
+  </defs>
+  <rect width="380" height="244" fill="url(#dots)" stroke="none"/>
+  <g stroke="var(--accent)">
+    <path d="M72 56h42q12 0 12 12v42q0 12 12 12h52m0 0h52q12 0 12-12V68q0-12 12-12h42M190 122v65q0 12 12 12h106" opacity=".55"/>
+    <path d="M126 74v15m128 5V79m-19 120h15" stroke-width="3"/>
+    <circle cx="190" cy="122" r="47" fill="var(--page)" stroke-dasharray="2 6" opacity=".6"/>
+    <circle cx="190" cy="122" r="34" fill="var(--tint)" stroke="none"/>
+    <path d="m175 112 12 10-12 10m16 0h14" stroke-width="3.5"/>
+  </g>
+  <g fill="var(--page)">
+    <rect x="32" y="24" width="64" height="64" rx="19" stroke="var(--line)"/>
+    <rect x="280" y="24" width="64" height="64" rx="19" stroke="var(--line)"/>
+    <rect x="280" y="167" width="64" height="64" rx="19" stroke="var(--line)"/>
+    <rect x="50" y="45" width="28" height="19" rx="2"/>
+    <path d="M46 67h36"/>
+    <rect x="303" y="40" width="18" height="32" rx="4"/>
+    <path d="M310 67h4"/>
+    <rect x="297" y="187" width="30" height="10" rx="3"/>
+    <rect x="297" y="201" width="30" height="10" rx="3"/>
+    <path d="M302 192h3m-3 14h3" stroke="var(--accent)"/>
+  </g>
+</svg>`;
+
 export function escape(value) {
   return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
@@ -193,9 +280,10 @@ ${pending ? "<p>尚未收到 GitHub 的确认。验证完成后，请稍等几�
 }
 
 export const deviceForm = `<form action="/oauth/verify" method="get">
-<label for="device-code">输入发布设备上显示的 SSMCP 设备码</label>
-<div class="entry"><input id="device-code" name="user_code" placeholder="XXXX-XXXX" maxlength="9" required
-  autocapitalize="characters" autocomplete="off" spellcheck="false"><button>继续</button></div></form>`;
+<label for="device-code">输入新设备上显示的 SSMCP 设备码。</label>
+<div class="entry"><input id="device-code" name="user_code" placeholder="ABCD-2345" maxlength="9" required
+  pattern="[A-Za-z2-9]{4}-?[A-Za-z2-9]{4}" title="请输入 8 位设备码，例如 ABCD-2345"
+  autocapitalize="characters" autocomplete="off" enterkeyhint="go" spellcheck="false"><button>继续</button></div></form>`;
 
 export function page(title, body, status = 200, setCookie, redirect = "", webOwner = null) {
   return new Response(`<!doctype html>
@@ -204,8 +292,8 @@ export function page(title, body, status = 200, setCookie, redirect = "", webOwn
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${title ? escape(title) + " · " : ""}SSMCP</title>
-  <link rel="stylesheet" href="/site.css">
-  <script defer src="/copy.js"></script>
+  <link rel="stylesheet" href="${styles.href}">
+  ${body.includes('class="snippet"') ? `<script defer src="${copy.href}"></script>` : ""}
 </head>
 <body class="${title ? "account" : "home"}">
   <header class="masthead">
@@ -213,8 +301,8 @@ export function page(title, body, status = 200, setCookie, redirect = "", webOwn
     <nav aria-label="网站导航">
       <a href="/guide">使用指南</a>
       <a href="https://github.com/LIghtJUNction/ssmcp-worker">GitHub</a>
-      <a href="/oauth/verify">设备授权</a>
-      <a href="/account/admin">${webOwner ? "账号管理" : "登录 / 账号"}</a>
+      ${title ? `<a href="/oauth/verify">设备授权</a>
+      <a href="/account/admin">${webOwner ? "账号管理" : "登录 / 账号"}</a>` : ""}
     </nav>
   </header>
   <main>${title ? "<h1>" + escape(title) + "</h1>" : ""}${body}</main>
@@ -234,27 +322,34 @@ export function site(request, url, user, webOwner = null) {
   const endpoint = url.origin + "/mcp";
   switch (url.pathname) {
     case "/site.css":
-      return new Response(css, { headers: { "Content-Type": "text/css; charset=utf-8" } });
+      return styles.serve(request, url);
     case "/copy.js":
-      return new Response(copyScript, { headers: { "Content-Type": "text/javascript; charset=utf-8" } });
+      return copy.serve(request, url);
     case "/":
       if (url.searchParams.has("user_code")) {
         const target = new URL("/oauth/verify", url);
         target.searchParams.set("user_code", url.searchParams.get("user_code"));
         return new Response(null, { status: 302, headers: { Location: target.href, "Cache-Control": "no-store" } });
       }
-      return page("", `<article>
-        <h1>把自己的设备<br>接到同一个入口</h1>
-        <p class="intro">在电脑和手机上<a href="/guide">启动 SSMCP</a>，再将下面的地址填入 MCP 客户端，就能访问各台设备上挂载的文件、工具和服务。</p>
-        ${snippet(endpoint)}
-        <section aria-label="网页账号"><h2>账号与通行密钥</h2>
-        ${webOwner ? `<p>已登录：<strong>${escape(webOwner)}</strong></p>
-        <p><a href="/account/admin">账号管理</a> · <a href="/account/admin#passkeys">管理通行密钥</a></p>`
-        : `<p>网页未登录。Android 和 MCP 客户端的登录不会自动登录这个网页。</p>
-        <p><a href="/account/admin">登录账号</a> · <a href="/account/admin#passkeys">绑定通行密钥</a></p>`}
+      return page("", `<div class="hero">
+        <div>
+          <h1>连接你的设备</h1>
+          <p>将下方地址添加到 MCP 客户端，即可访问设备上已挂载的文件和工具。</p>
+          ${snippet(endpoint)}
+        </div>
+        ${diagram}
+      </div>
+      <div class="setup">
+        <section><h2>授权新设备</h2>${deviceForm}</section>
+        <section aria-label="网页账号"><h2>中继账号</h2>
+          ${webOwner ? `<p>已登录：<strong>${escape(webOwner)}</strong></p>`
+            : "<p>网页未登录。登录后可管理设备和通行密钥。</p>"}
+          <div class="actions">
+            <a href="/account/admin">${webOwner ? "账号管理" : "登录账号"}</a>
+            <a href="/account/admin#passkeys">${webOwner ? "管理通行密钥" : "绑定通行密钥"}</a>
+          </div>
         </section>
-        <section><h2>连接新设备</h2>${deviceForm}</section>
-      </article>`, 200, undefined, "", webOwner);
+      </div>`);
     case "/guide":
       return page("使用指南", `<h2>在设备上启动 SSMCP</h2>
         <p><a href="https://github.com/LIghtJUNction/ssmcp/releases">安装 SSMCP</a>，配置要发布的资源。每台设备用不同的 <code>publisher_name</code>，例如 <code>light</code>。</p>

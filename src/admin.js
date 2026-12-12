@@ -38,11 +38,12 @@ function dashboard(peers, keys, user) {
     const { active, total } = devices.get(name);
     return `<dt>${escape(name)}</dt><dd>${active} / ${total} 个通道使用中</dd>`;
   }).join("");
-  return page("账号管理", `<p>已登录：<strong>${escape(user)}</strong></p><p>个人中继 · 免费 · <a href="${contextPath}">指引与技能</a> · <a href="${adminPath}">刷新</a></p>
-<h2>在线设备 · ${devices.size}</h2>${rows ? `<dl class="devices">${rows}</dl>` : "<p>目前没有设备连接。</p>"}
+  return page("账号管理", `<p>已登录：<strong>${escape(user)}</strong> · 个人中继 · 免费</p>
+<div class="actions"><a href="${contextPath}">指引与技能</a><a href="${adminPath}">刷新设备</a></div>
+<section><h2>在线设备 · ${devices.size}</h2>${rows ? `<dl class="devices">${rows}</dl>` : "<p>目前没有设备连接。</p>"}</section>
 <section id="passkeys">${keys}<p>如需保存到 Google 密码管理工具，请在浏览器或系统弹窗中选择它。</p>
 <details><summary>移除通行密钥</summary>${button("clear-keys", "确认移除全部通行密钥")}</details></section>
-${button("logout", "退出管理")}`);
+${button("logout", "退出管理")}`, 200, undefined, "", user);
 }
 
 const adminPurpose = (env, url) => "relay-admin/" + publisherAudience(env, url);
@@ -71,7 +72,10 @@ export async function admin(request, url, devices, peers, guides) {
   }
   if (request.method === "GET") {
     if (!active) return login();
-    if (state.phase === "owner") return dashboard(await peers(), await controls(devices, url, true, state.id), devices.env.SSMCP_USER);
+    if (state.phase === "owner") {
+      const [online, keys] = await Promise.all([peers(), controls(devices, url, true, state.id)]);
+      return dashboard(online, keys, devices.env.SSMCP_USER);
+    }
     if (state.phase === "verify") return challenge(state.code, false);
     return login();
   }
