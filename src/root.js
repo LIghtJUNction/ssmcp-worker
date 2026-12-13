@@ -1,3 +1,4 @@
+import { agentIdField, mailboxHelp, Mailboxes } from "./mailboxes.js";
 import { terminalResult } from "./terminal.js";
 import { AgentFiles, instructions } from "./agents.js";
 import { Federation } from "./federation.js";
@@ -11,7 +12,7 @@ const mcp = "io.modelcontextprotocol/";
 // Publisher sessions and legacy clients still negotiate via initialize.
 const protocols = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const supported = [modern, ...protocols];
-const serverInfo = { name: "ssmcpd", version: "0.23.1" };
+const serverInfo = { name: "ssmcpd", version: "0.27.0" };
 const capabilities = { tools: {} };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -71,6 +72,7 @@ export class Root {
     }
     this.sql = sql;
     this.module = module;
+    this.mailboxes = new Mailboxes(sql);
     this.transfers = transfers;
     this.federation = new Federation(sql, env);
     this.tool = program(module)({ tool: true });
@@ -81,11 +83,17 @@ export class Root {
       this.tool.description += "\nCopy between devices with transfer SOURCE DESTINATION or transfer JSON. Receive a selected file with receive_file JSON and the separate file input. Inspect jobs with transfer status/list/resume/cancel. File transfers require the account root.";
     }
     if (this.federation.config) this.tool.description += "\nUse ls /_shared for trusted relays. Access grants with /_shared/RELAY/NAME or /_users/OWNER@RELAY/~DEVICE/PATH. Only explicitly granted files support write or fixed exec without arguments.";
+    this.accountTools = [this.tool, receiveTool].map(tool => ({
+      ...tool,
+      description: tool.name === "shell" ? tool.description + "\n" + mailboxHelp : tool.description,
+      inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, agent_id: agentIdField } },
+    }));
     sql.exec("CREATE TABLE IF NOT EXISTS root_sessions (id TEXT PRIMARY KEY, epoch TEXT, expires INTEGER, state TEXT)");
   }
 
   tools(restricted = false) {
-    return this.transfers && !restricted ? [this.tool, receiveTool] : [this.tool];
+    if (restricted) return [this.tool];
+    return this.transfers ? this.accountTools : [this.accountTools[0]];
   }
 
   async handle(request, epoch, peers, send, audience = epoch, files) {
@@ -105,7 +113,7 @@ export class Root {
       const meta = rpc.params?._meta;
       if (version === modern || rpc.method === "server/discover" ||
           meta?.[mcp + "protocolVersion"] !== undefined || meta?.[mcp + "clientCapabilities"] !== undefined) {
-        return this.stateless(request.headers, rpc, peers, send, audience, new URL(request.url).origin, files);
+        return this.stateless(request.headers, rpc, peers, send, audience, new URL(request.url).origin, files, epoch);
       }
     }
     if (version && !protocols.includes(version)) return empty(400);
@@ -133,6 +141,7 @@ export class Root {
       const state = JSON.parse(row.state);
       if (request.method === "DELETE") {
         this.sql.exec("DELETE FROM root_sessions WHERE id=?", id);
+        this.mailboxes.close(epoch, files?.owner, id);
         await closeLinks(state.links, send);
         return empty(200);
       }
@@ -144,13 +153,10 @@ export class Root {
       else if (rpc.method === "ping") response = json({ jsonrpc: "2.0", id: rpc.id, result: {} });
       else if (!state.ready) return empty(400);
       else if (rpc.method === "tools/list") response = json({ jsonrpc: "2.0", id: rpc.id, result: { tools: this.tools(state.restricted) } });
-      else if (rpc.method === "tools/call" && rpc.params?.name === "receive_file" && this.transfers) {
-        const result = await this.transfers.receive(rpc.params.arguments, { ...files, restricted: !!state.restricted });
+      else if (rpc.method === "tools/call" && (rpc.params?.name === "shell" ||
+          (rpc.params?.name === "receive_file" && this.transfers))) {
+        const result = await this.invoke(state, rpc.params, peers, send, audience, new URL(request.url).origin, files, epoch, id);
         response = json({ jsonrpc: "2.0", id: rpc.id, result });
-      }
-      else if (rpc.method === "tools/call" && rpc.params?.name === "shell") {
-        const result = await this.shell(state, rpc.params.arguments, peers, send, audience, new URL(request.url).origin, files);
-        response = json({ jsonrpc: "2.0", id: rpc.id, result: terminalResult(rpc.params, result) });
       } else return json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "Only the filesystem shell is exposed" } });
       this.sql.exec("UPDATE root_sessions SET state=?,expires=? WHERE id=?", JSON.stringify(state), now()+3600, id);
       return response;
@@ -160,7 +166,7 @@ export class Root {
     }
   }
 
-  async stateless(headers, { id, method, params }, peers, send, audience, origin, files) {
+  async stateless(headers, { id, method, params }, peers, send, audience, origin, files, epoch) {
     if (id === undefined) return empty(202);
     const error = (code, message, data) => json({ jsonrpc: "2.0", id, error: { code, message, data } },
       code === -32601 ? 404 : 400);
@@ -183,18 +189,25 @@ export class Root {
     if (method === "server/discover") return complete({ supportedVersions: supported, capabilities, instructions, ...cache });
     if (method === "tools/list") return complete({ tools: this.tools(), ...cache });
     if (method !== "tools/call") return error(-32601, "Method not found");
-    if (name === "receive_file" && this.transfers) return complete(await this.transfers.receive(params.arguments, { ...files, restricted: false }));
-    if (name !== "shell") return error(-32602, "Unknown tool");
+    if (name !== "shell" && !(name === "receive_file" && this.transfers)) return error(-32602, "Unknown tool");
 
     // A single program can use cd/chroot across stages. No publisher session
     // survives the request, even if initialization fails or a link is evicted.
     const state = { ...shellState(peers()), opened: [] };
     try {
-      const result = await this.shell(state, params.arguments, peers, send, audience, origin, files);
-      return complete(terminalResult(params, result));
+      return complete(await this.invoke(state, params, peers, send, audience, origin, files, epoch));
     } finally {
       await closeLinks(state.opened, send);
     }
+  }
+
+  async invoke(state, params, peers, send, audience, origin, files, epoch, session) {
+    return this.mailboxes.run(epoch, files?.owner, session, state, params, async () => {
+      if (params.name === "receive_file") {
+        return this.transfers.receive(params.arguments, { ...files, restricted: !!state.restricted });
+      }
+      return terminalResult(params, await this.shell(state, params.arguments, peers, send, audience, origin, files));
+    });
   }
 
   async shell(state, args, peers, send, audience, origin, files) {
@@ -218,11 +231,11 @@ export class Root {
         if (!host && !limited) result = await this.federation.shell(command, origin);
         if (!result && !limited) result = await this.guides.handle(command, host, mounted, audience);
         if (!result) {
-          if (!peer && root && !limited) result = output({ path: "/", kind: "directory", mode: "0555", entries: [] });
+          if (!host && command.trim() === "help" && !limited) {
+            result = { content: [{ type: "text", text: this.accountTools[0].description }] };
+          } else if (!peer && root && !limited) result = output({ path: "/", kind: "directory", mode: "0555", entries: [] });
           else if (!peer) result = failure("Device is offline or unavailable. Use ls /_hosts.");
-          else if (!host && command.trim() === "help" && !limited) {
-            result = { content: [{ type: "text", text: this.tool.description }] };
-          } else result = await mounted(command);
+          else result = await mounted(command);
           if (!limited && (root || (host && /^ls(?:\s|$)/.test(command)))) {
             result = this.guides.decorate(result, host, audience, this.federation.active(origin));
           }

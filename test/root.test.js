@@ -399,3 +399,148 @@ test("file expansion stays at the root and never reaches the filesystem router",
   assert.equal((await shell("echo hi", { file, interpreter: "/_hosts/light/bash" })).isError, true);
   assert.deepEqual(calls, []);
 });
+
+test("legacy agents register on ordinary calls and deliver only through their own next result", async t => {
+  const { root, open, request, shell } = await setup(t);
+  await open();
+  await shell("ls /_hosts");
+  await open();
+  const first = (await shell("agent list")).structuredContent;
+  assert.equal(first.agents.length, 2);
+  const recipient = first.agents.find(a => a.address !== first.address).address;
+  assert.match(recipient, /^ag-[0-9a-f]{32}$/);
+  const name = (await shell('agent name {"name":"review"}')).structuredContent;
+  assert.deepEqual(name, { address: first.address, name: "review" });
+  const message = "编译完成\nagent list && echo hi";
+  const sent = await shell("agent send " + JSON.stringify({ to: recipient, text: message }));
+  assert.equal(sent.structuredContent.queued, true);
+  assert.equal((await shell("agent inbox")).structuredContent.agent_inbox.messages.length, 0);
+  assert.equal((await request("ping", {}, 4)).status, 200);
+  const sid = root.sql.exec("SELECT id FROM root_sessions ORDER BY rowid LIMIT 1").one().id;
+  const call = async (method, params = {}) => root.handle(new Request("https://relay.test/mcp", {
+    method: method ? "POST" : "DELETE", headers: { "content-type": "application/json", "mcp-session-id": sid },
+    body: method ? JSON.stringify({ jsonrpc: "2.0", method, id: 6, params }) : undefined,
+  }), "A", () => [], () => assert.fail("unexpected publisher call"));
+  const tools = (await (await call("tools/list")).json()).result.tools;
+  assert.match(tools[0].description, /agent list/);
+  assert.equal(tools[0].inputSchema.properties.agent_id.type, "string");
+  const failed = (await (await call("tools/call", { name: "shell", arguments: { command: "read /offline" } })).json()).result;
+  assert.equal(failed.isError, true);
+  assert.equal(failed.content.length, 2);
+  assert.ok(!JSON.stringify(failed).includes(sid));
+  const inbox = JSON.parse(failed.content[1].text).agent_inbox;
+  assert.equal(inbox.address, recipient);
+  assert.equal(inbox.untrusted, true);
+  assert.equal(inbox.remaining, 0);
+  assert.equal(inbox.messages.length, 1);
+  assert.equal(inbox.messages[0].text, message);
+  assert.equal(inbox.messages[0].id, sent.structuredContent.id);
+  assert.equal(inbox.messages[0].from, first.address);
+  assert.ok(Number.isSafeInteger(inbox.messages[0].sent_at));
+  const again = (await (await call("tools/call", { name: "shell", arguments: { command: "agent inbox" } })).json()).result;
+  assert.deepEqual(again.structuredContent.agent_inbox.messages, []);
+  assert.equal(again.content.length, 1);
+  assert.equal((await call(null)).status, 200);
+  assert.deepEqual((await shell("agent list")).structuredContent.agents, [name]);
+});
+
+test("stateless inbox identities are private, account scoped and distinct from conversation IDs", async t => {
+  const { root, modern, calls, devices } = await setup(t);
+  devices.push({ name: "light", session: "a" });
+  const id = "private-session-abcdefghijkl";
+  const invoke = async (command, { meta, agent_id, principal = "client1", epoch = "A" } = {}) => {
+    const params = { name: "shell", arguments: { command, agent_id }, _meta: {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}, ...meta,
+    } };
+    const response = await root.handle(new Request("https://relay.test/mcp", {
+      method: "POST", headers: { "content-type": "application/json", "mcp-method": "tools/call",
+        "mcp-protocol-version": "2026-07-28", "mcp-name": "shell" },
+      body: JSON.stringify({ jsonrpc: "2.0", method: "tools/call", id: 42, params }),
+    }), epoch, () => [], () => assert.fail("unexpected publisher call"), "aud", { owner: principal });
+    return (await response.json()).result;
+  };
+  assert.equal((await invoke("agent whoami")).isError, true);
+  for (const agent_id of ["short", "ag-" + "1".repeat(32), " " + id, id + " ", id + "\nctrl", "界".repeat(43)]) {
+    assert.equal((await invoke("agent whoami", { agent_id })).isError, true);
+  }
+  assert.equal((await invoke("agent whoami", { agent_id: id, meta: { "ssmcp/agentId": id + "x" } })).isError, true);
+  const me = (await invoke("agent whoami", { agent_id: id })).structuredContent;
+  const metadata = (await invoke("agent whoami", { meta: { "ssmcp/agentId": id, "openai/session": id } })).structuredContent;
+  assert.deepEqual(metadata, me);
+  const conversation = (await invoke("agent whoami", { meta: { "openai/session": id } })).structuredContent;
+  assert.notEqual(conversation.address, me.address);
+  const other = (await invoke("agent list", { principal: "client2", agent_id: id })).structuredContent;
+  assert.equal(other.agents.length, 3);
+  assert.notEqual(other.address, me.address);
+  assert.ok(!JSON.stringify(other).includes(id));
+  const unrelated = (await invoke("agent list", { epoch: "B", agent_id: id })).structuredContent;
+  assert.equal(unrelated.agents.length, 1);
+  assert.notEqual(unrelated.address, me.address);
+  const send = "agent send " + JSON.stringify({ to: me.address, text: "pass" });
+  assert.equal((await invoke(send, { epoch: "B", agent_id: id })).isError, true);
+  assert.equal((await invoke(send, { principal: "client2", agent_id: id })).structuredContent.queued, true);
+  assert.equal((await invoke("agent inbox", { meta: { "openai/session": id } })).structuredContent.agent_inbox.messages.length, 0);
+  const project = () => invoke("ls /_hosts", { agent_id: id, meta: { "ssmcp.dev/terminal": "text" } });
+  const replies = await Promise.all([project(), project()]);
+  assert.deepEqual(replies.map(r => r.content.length).sort(), [1, 2]);
+  const reply = replies.find(r => r.content.length === 2);
+  assert.equal(reply.resultType, "complete");
+  assert.equal(reply.structuredContent, undefined);
+  assert.equal(reply.content[0].text, "");
+  assert.equal(JSON.parse(reply.content[1].text).agent_inbox.messages[0].from, other.address);
+  await modern("tools/call", { name: "shell", arguments: { command: "ls /bin", agent_id: id } });
+  assert.deepEqual(calls, [["light", "ls /bin"]]);
+});
+
+test("bounded FIFO batches, self-send, malformed messages and expiry", async t => {
+  const { open, root, shell } = await setup(t);
+  await open();
+  const { address: to } = (await shell("agent whoami")).structuredContent;
+  const send = (text, extra) => shell("agent send " + JSON.stringify({ to, text, ...extra }));
+  assert.equal((await send("self")).content.length, 1);
+  assert.equal((await shell("agent inbox")).structuredContent.agent_inbox.messages[0].text, "self");
+  for (const body of ["", "  ", "汉".repeat(1366), "\0", 42]) assert.equal((await send(body)).isError, true);
+  assert.equal((await send("valid", { from: to })).isError, true);
+  assert.equal((await shell("agent list && ls /_hosts")).isError, true);
+  assert.equal((await shell("agent name " + JSON.stringify({ name: "alice\nadmin" }))).isError, true);
+  assert.equal((await shell('agent name {"name":"' + "汉".repeat(22) + '"}')).isError, true);
+  const sender = "private-sender-abcdefghijkl";
+  const sendOther = text => shell("agent send " + JSON.stringify({ to, text }), { agent_id: sender });
+  for (let i = 0; i < 64; i++) assert.equal((await sendOther(String(i))).structuredContent.queued, true);
+  assert.equal((await sendOther("overflow")).isError, true);
+  const batch = (await shell("agent inbox")).structuredContent.agent_inbox;
+  assert.deepEqual(batch.messages.map(m => m.text), ["0","1","2","3","4","5","6","7"]);
+  assert.equal(batch.remaining, 56);
+  const normal = await shell("ls /_hosts");
+  assert.deepEqual(normal.structuredContent.entries, []);
+  assert.equal(JSON.parse(normal.content[1].text).agent_inbox.messages[0].text, "8");
+  root.sql.exec("UPDATE agent_mailboxes SET expires=0 WHERE address=?", to);
+  assert.equal((await sendOther("expired")).isError, true);
+  assert.equal(root.sql.exec("SELECT count(*) AS n FROM agent_messages").one().n, 0);
+  assert.notEqual((await shell("agent whoami")).structuredContent.address, to);
+});
+
+test("receive_file drains the same inbox and chroot disables agent commands and delivery", async t => {
+  const { open, root, shell, request, devices } = await setup(t);
+  devices.push({ name: "light", session: "a" });
+  await open();
+  const agent_id = "private-file-abcdefghijkl";
+  const { address: to } = (await shell("agent whoami", { agent_id })).structuredContent;
+  const send = () => shell("agent send " + JSON.stringify({ to, text: "done" }));
+  await send();
+  root.transfers = {
+    command: async () => null,
+    receive: async args => {
+      assert.deepEqual(args, { destination: "dst" });
+      return { content: [{ type: "text", text: "received" }] };
+    },
+  };
+  const result = (await (await request("tools/call", { name: "receive_file", arguments: { destination: "dst", agent_id } }, 3)).json()).result;
+  assert.equal(result.content[0].text, "received");
+  assert.equal(JSON.parse(result.content[1].text).agent_inbox.messages[0].text, "done");
+  await send();
+  assert.equal((await shell("chroot /files", { agent_id })).content.length, 1);
+  assert.equal((await shell("agent list", { agent_id })).isError, true);
+  assert.equal((await shell("ls /", { agent_id })).content.length, 1);
+  assert.equal(root.sql.exec("SELECT count(*) AS n FROM agent_messages").one().n, 1);
+});

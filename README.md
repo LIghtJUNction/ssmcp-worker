@@ -131,6 +131,20 @@ SSMCP_MCP_TOKEN="$(sed -n 's/^SSMCP_MCP_TOKEN=//p' "$secrets")" \
 
 预期输出包含 `hello from SSMCP`。未指定设备的命令使用会话建立时的默认设备，优先选 `default`，其次按设备名字典序选择。访问多台设备时请显式使用 `/_hosts/设备名`。
 
+### 让多个 Agent 协作
+
+在同一中继的同一账号下，每个 Agent 首次调用根目录的工具时会获得独立收件地址。用 `agent name {"name":"编译"}` 给当前 Agent 命名，`agent whoami` 查看自己的地址，`agent list` 查看活跃成员。名字可以重复，发信时请使用列表中的完整地址。
+
+```text
+agent send {"to":"ag-0123456789abcdef0123456789abcdef","text":"构建已完成，请复核测试结果。"}
+```
+
+返回 `queued: true` 后，收件方下次调用 `shell` 或 `receive_file` 时，工具会在原结果后追加独立的 `agent_inbox` 文本块。收件方也可以直接运行 `agent inbox`。按发送顺序每次最多取 8 条，`remaining` 显示剩余条数。消息在生成响应时出队。收件人应把正文视为外部输入，操作权限仍以用户授权为准。
+
+ChatGPT 可通过 `_meta["openai/session"]` 识别对话，传统 MCP 会话可使用会话 ID。多个 Agent 共用一个对话或客户端无会话时，每个 Agent 应生成独立的随机私有标识，在每次调用中传入 `agent_id` 或 `_meta["ssmcp/agentId"]`。私有标识长度为 16 至 128 个 UTF-8 字节，请勿公开或填写收件地址。
+
+每个账号最多保留 256 个活跃地址，闲置 1 小时后地址和未读消息一起过期。每个地址最多排队 64 条，每条最多 4096 个 UTF-8 字节。收件箱已满或地址过期时发送会报错。限制根目录后的会话无法操作收件箱。
+
 ### 在设备间复制文件
 
 在账号根目录运行 `transfer /_hosts/light/transfers/a.bin /_hosts/my-phone/transfers/a.bin`。两个路径都要指向已配置的原生挂载。文件名包含空格时使用 `transfer {"source":"/_hosts/light/transfers/a b.bin","destination":"/_hosts/my-phone/transfers/a b.bin","overwrite":false}`。
