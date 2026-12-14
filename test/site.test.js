@@ -81,5 +81,16 @@ test("device entry needs no script and verification retains copy and return hand
   assert.match(await page("验证", githubCode("1234-ABCD")).text(), /src="\/copy\.js\?v=/);
   const home = await visit("/").text();
   assert.equal(home.match(/name="user_code"/g).length, 1);
-  assert.equal(home.match(/href="\/account\/admin"/g).length, 1);
+  assert.equal(home.match(/href="\/account\/admin"/g).length, 2);
+});
+
+test("home is an editorial single column with stable account and device navigation", async () => {
+  const home = await visit("/").text();
+  const css = await visit("/site.css").text();
+  assert.match(home, /SSMCP<br>跨设备 MCP 网关/);
+  assert.match(home, /<nav[^>]*>[\s\S]*href="\/oauth\/verify"[\s\S]*href="\/account\/admin"[\s\S]*<\/nav>/);
+  assert.doesNotMatch(home, /class="diagram"|class="hero"|<svg/);
+  assert.match(css, /--page: #faf9f6/);
+  assert.match(css, /--page: #191917/);
+  assert.match(css, /main \{ max-width: 40rem/);
 });
