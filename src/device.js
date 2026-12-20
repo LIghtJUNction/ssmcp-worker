@@ -22,6 +22,7 @@ export function discovery(url, user) {
       token_endpoint: url.origin + "/oauth/token",
       registration_endpoint: url.origin + "/oauth/register",
       device_authorization_endpoint: url.origin + "/oauth/device",
+      ssmcp_mobile_device_approval: true,
       grant_types_supported: [DEVICE_GRANT, "refresh_token"],
       token_endpoint_auth_methods_supported: ["none"],
     });
@@ -158,7 +159,7 @@ export class Devices {
     if (url.pathname === "/oauth/device") {
       const registered = await verify(key, "registration", client);
       if (!registered || registered.exp <= time || form.get("scope") !== "publish") return error("invalid_client");
-      return this.publisher.create(client, url, form.get("device_name") || "SSMCP Publisher");
+      return this.publisher.create(client, url, form.get("device_name") || "SSMCP Publisher", form.get("approval_mode"));
     }
     if (form.get("grant_type") === "refresh_token") {
       const previous = await verify(key, refreshPurpose(this.env), form.get("refresh_token"));

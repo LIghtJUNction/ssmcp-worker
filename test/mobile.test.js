@@ -193,6 +193,25 @@ async function beginLoopback(t) {
   return { ...f, data, check };
 }
 
+test("mobile device approval is a tap notification and releases the publisher", async t => {
+  const { sql, devices, login, mobile } = fixture(t);
+  const { management_token } = await login();
+  const url = new URL("/oauth/device", origin);
+  const started = await devices.publisher.create("laptop", url, "laptop", "mobile").json();
+  const inbox = await (await mobile(management_token)).json();
+  assert.equal(inbox.requests.length, 1);
+  assert.equal(inbox.requests[0].mode, "tap");
+  assert.equal(inbox.requests[0].digits, undefined);
+  assert.equal(JSON.stringify(inbox).includes(started.device_code), false);
+  assert.equal(JSON.stringify(inbox).includes(started.user_code), false);
+  assert.deepEqual(await (await mobile(management_token, {
+    id: inbox.requests[0].id, decision: "approve",
+  })).json(), { ok: true });
+  sql.exec("UPDATE publisher_requests SET next_poll=0");
+  const poll = () => devices.publisher.poll("laptop", started.device_code, url, () => Response.json({ issued: true })).json();
+  assert.deepEqual(await poll(), { issued: true });
+});
+
 test("Android completes after closing GitHub without returning to the relay page", async t => {
   const { sql, check, data, post } = await beginLoopback(t);
   for (const bad of [{ client_id: "other" }, { redirect_uri: redirect + "/" }, { resource: origin + "/mcp/x" },

@@ -41,8 +41,9 @@ export class Publisher {
     this.github = github;
     sql.exec(`CREATE TABLE IF NOT EXISTS publisher_requests (
       id TEXT PRIMARY KEY, code TEXT UNIQUE, device TEXT UNIQUE, client TEXT UNIQUE,
-      name TEXT, audience TEXT, expires INTEGER, next_poll INTEGER, state TEXT DEFAULT 'pending'
+      name TEXT, audience TEXT, expires INTEGER, next_poll INTEGER, state TEXT DEFAULT 'pending', mobile INTEGER NOT NULL DEFAULT 0
     )`);
+    try { sql.exec("ALTER TABLE publisher_requests ADD COLUMN mobile INTEGER NOT NULL DEFAULT 0"); } catch {}
     sql.exec("CREATE TABLE IF NOT EXISTS mobile_attempts (id TEXT PRIMARY KEY, failures INTEGER, expires INTEGER)");
     sql.exec("CREATE TABLE IF NOT EXISTS publisher_logins (id TEXT PRIMARY KEY, request TEXT, expires INTEGER)");
   }
@@ -51,7 +52,9 @@ export class Publisher {
     return publisherAudience(this.env, url);
   }
 
-  create(client, url, name) {
+  create(client, url, name, approvalMode) {
+    if (approvalMode != null && approvalMode !== "mobile") return failure("invalid_request");
+    const mobile = approvalMode === "mobile" ? 1 : 0;
     const time = now();
     if (!name || name.length > 100 || /[\p{Cc}\p{Cf}]/u.test(name)) return failure("invalid_request");
     this.sql.exec("DELETE FROM publisher_requests WHERE expires<=?", time);
@@ -68,8 +71,8 @@ export class Publisher {
     if (used.has(code.slice(-4))) return failure("temporarily_unavailable", 503);
     const device = nonce(32);
     const rows = this.sql.exec(`INSERT OR IGNORE INTO publisher_requests
-      (id, code, device, client, name, audience, expires, next_poll) VALUES (?,?,?,?,?,?,?,?) RETURNING id`,
-      nonce(), code, device, client, name, audience, time + ttl, time + 5).toArray();
+      (id, code, device, client, name, audience, expires, next_poll, mobile) VALUES (?,?,?,?,?,?,?,?,?) RETURNING id`,
+      nonce(), code, device, client, name, audience, time + ttl, time + 5, mobile).toArray();
     if (!rows.length) return failure("invalid_request");
     const uri = url.origin + "/oauth/verify";
     return json({ device_code: device, user_code: code, verification_uri: uri,
@@ -78,10 +81,13 @@ export class Publisher {
 
   async mobile(request, grant) {
     if (request.method === "GET") {
-      const rows = this.sql.exec(`SELECT id, name, expires FROM publisher_requests WHERE audience=?
+      const rows = this.sql.exec(`SELECT id, name, expires, mobile FROM publisher_requests WHERE audience=?
         AND state='pending' AND expires>? AND code GLOB '????-[2-9][2-9][2-9][2-9]' ORDER BY expires`,
         grant.audience, now()).toArray();
-      return json({ account: this.env.SSMCP_USER, requests: rows.map(row => ({
+      return json({ account: this.env.SSMCP_USER, requests: rows.map(row => row.mobile ? ({
+        id: row.id, title: "允许新设备登录？", detail: "设备名称「" + row.name + "」。请确认这是你刚刚发起的登录。",
+        expires_at: row.expires, mode: "tap",
+      }) : ({
         id: row.id, title: "允许新设备发布资源？", detail: "设备名称「" + row.name + "」。请核对设备码的后四位。",
         expires_at: row.expires, mode: "number", digits: 4,
       })) });
@@ -101,10 +107,10 @@ export class Publisher {
     // All SQL below runs synchronously on the same Durable Object as web decisions.
     const time = now();
     if (grant.exp <= time) return failure("invalid_token", 401);
-    const row = this.sql.exec(`SELECT code, expires FROM publisher_requests WHERE id=? AND audience=?
+    const row = this.sql.exec(`SELECT code, expires, mobile FROM publisher_requests WHERE id=? AND audience=?
       AND state='pending' AND expires>? AND code GLOB '????-[2-9][2-9][2-9][2-9]'`, id, grant.audience, time).toArray()[0];
     if (!row) return failure("expired_request", 410);
-    if (decision === "approve") {
+    if (decision === "approve" && !row.mobile) {
       this.sql.exec("DELETE FROM mobile_attempts WHERE expires<=?", time);
       const attempts = this.sql.exec("SELECT failures FROM mobile_attempts WHERE id=?", id).toArray()[0]?.failures ?? 0;
       if (attempts >= 5) return failure("too_many_attempts", 429);
