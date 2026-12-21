@@ -28,7 +28,7 @@
 
 ## 1. 部署 Worker
 
-准备 Cloudflare 账号、已在该账号启用的域名、Node.js 22.13 或更新版本、Rust 1.100 和 rustup、Git、OpenSSL 和 curl。在发布设备上安装原版 [SSMCP 0.20.1](https://github.com/LIghtJUNction/ssmcp/releases/tag/v0.20.1)。命令示例使用 POSIX shell。
+准备 Cloudflare 账号、已在该账号启用的域名、Node.js 22.19 或更新版本、Rust 1.100 和 rustup、Git、OpenSSL 和 curl。在发布设备上安装原版 [SSMCP 0.27.0](https://github.com/LIghtJUNction/ssmcp/releases/tag/v0.27.0)。命令示例使用 POSIX shell。
 
 ```sh
 git clone https://github.com/LIghtJUNction/ssmcp-worker.git
@@ -42,7 +42,7 @@ npx wrangler whoami
 
 浏览器无法把 OAuth 回调送回运行 Wrangler 的机器时，用 `npx wrangler login --device`，按终端给出的链接和设备码授权。账号有多个工作区时，使用 `CLOUDFLARE_ACCOUNT_ID` 指定要部署的账号。将 `wrangler.jsonc` 中 `routes[0].pattern` 改成你自己的完整子域名，例如 `ssmcp.example.com`。需要第二套实例时，同时修改 `name` 并为它生成一套独立密钥。默认发布地址的用户名是 `owner`，对应配置中的 `SSMCP_USER`。真正允许批准发布设备的账号由 GitHub 用户 ID 指定。
 
-构建脚本将 [ssmcpd 的设备路由](https://github.com/LIghtJUNction/ssmcp/blob/ddef8d9144e543e45991747e9c9150886d8fedcc/src/tunnel/server/hosts/routing.rs)和同一版本的 shell 解析器编译成 WebAssembly。优先读取相邻的 `../ssmcp` 仓库中对应的提交，缺失时从 GitHub 获取这两个源文件。Worker 负责 HTTPS、设备登录、会话与 WebSocket 通道。
+构建脚本将 [ssmcpd 的设备路由](https://github.com/LIghtJUNction/ssmcp/blob/c0a560b9a850b261e2dda0ce95f77659dbb841d9/src/tunnel/server/hosts/routing.rs)、同一版本的 shell 解析器与压缩模块编译成 WebAssembly。固定源码提交为 SSMCP v0.27.0 的 `c0a560b9`，优先读取相邻的 `../ssmcp` 仓库，缺失时从 GitHub 获取三个源文件。Worker 负责 HTTPS、设备登录、会话与 WebSocket 通道。
 
 在 [GitHub OAuth Apps](https://github.com/settings/applications/new) 注册应用。Homepage 和 Callback URL 可填你的 Worker HTTPS 地址，勾选 **Enable Device Flow**。复制 Client ID，再用已登录的 GitHub CLI 执行 `gh api user --jq .id` 取得你的数字账号 ID。WSS 发布授权只接受该 ID。
 
@@ -217,7 +217,7 @@ Worker 只把授权请求交给在线发布端的原生导出接口。请先更�
 
 要撤销 Worker 发出的分享，删除对应授权并重新部署 Worker；要停止与某个站点的全部互访，移除两端配对并应用新配置。对端已经下载的内容无法收回。
 
-本地验证可运行 `npm test`。在 Linux 上，另有一项回环 TLS 测试使用真实的 Meter、ssmcpd 和 ssmcp，以及 Node 运行的 Worker 联邦模块。测试需要 OpenSSL 和带有 `tests/share-e2e.py` 的 SSMCP 源码。
+本地验证可运行 `npm test`。GitHub Actions 使用锁定的 npm 和 Cargo 依赖重建 WASM 并运行相同测试，不需要 Cloudflare 凭据，也不会部署实例。在 Linux 上，另有一项回环 TLS 测试使用真实的 Meter、ssmcpd 和 ssmcp，以及 Node 运行的 Worker 联邦模块。测试需要 OpenSSL 和带有 `tests/share-e2e.py` 的 SSMCP 源码。
 
 ```sh
 python3 scripts/check-share.py --ssmcp-root ../ssmcp --bin-dir ../ssmcp/target/debug --meter ../Meter/target/debug/meter
