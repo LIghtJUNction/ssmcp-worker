@@ -15,7 +15,10 @@ function fixture(t) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   const sql = { exec(statement, ...values) {
-    const rows = db.prepare(statement).all(...values);
+    // Durable Object SQL accepts ArrayBuffer blobs. Node 22 SQLite accepts
+    // typed-array views instead, so emulate Cloudflare's input boundary here.
+    const args = values.map(value => value instanceof ArrayBuffer ? new Uint8Array(value) : value);
+    const rows = db.prepare(statement).all(...args);
     return { toArray: () => rows, one: () => rows[0] };
   } };
   t.mock.method(globalThis, "fetch", async (url) => {
