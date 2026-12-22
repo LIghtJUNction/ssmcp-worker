@@ -98,6 +98,19 @@ ssmcp -F publisher.toml --device-code owner@ssmcp.example.com
 
 授权成功后保持发布进程运行。以后可用 `ssmcp -F publisher.toml --background owner@主机名` 启动已授权的设备。每台设备在配置中使用不同的 `publisher_name`。
 
+## 发布端插件
+
+[SSMCP 插件管理器](https://github.com/LIghtJUNction/ssmcp/blob/main/docs/plugins.zh-CN.md) 属于发布端。使用包含插件管理器的 SSMCP 构建时，可在发布设备查看官方注册表、审核清单并启用预设。Worker 继续通过现有的中继协议转发获准的挂载；无需在 Worker 上安装 npm 包或启动 MCP 子进程。
+
+```bash
+ssmcp plugin search
+ssmcp plugin inspect p2mcp
+ssmcp plugin install p2mcp
+ssmcp plugin enable p2mcp --yes
+```
+
+预设假定本地 p2mcp 已单独运行在默认的无认证回环 MCP 端点。非默认或带认证的 p2mcp 服务继续使用自己的按主机安装配置。已有挂载冲突须由发布者审核解决。插件启用并由发布端成功重载后，MCP 客户端可按原有权限在 `/_hosts/<设备名>/p2mcp` 等位置发现资源。Worker 管理后台不会替你安装、启用或卸载设备插件，也不会扩大权限。这里说明的是发布端配置机制；不同版本的实际中继兼容性以经过验证的构建为准。
+
 ## 3. 连接 MCP 客户端
 
 ### ChatGPT
