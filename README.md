@@ -233,4 +233,4 @@ python3 scripts/check-share.py --ssmcp-root ../ssmcp --bin-dir ../ssmcp/target/d
 - 单个 MCP 请求体上限 1 MiB。中继等待发布端响应头 30 秒，收到响应后持续空闲 60 秒会关闭流。长时间无输出的调用需要由上游服务提供流式心跳。
 - `npm test` 验证站内设备码、管理员身份、MCP 客户端授权、设备切换、网页和 HTTP 隧道解析。使用 `node scripts/smoke.mjs HTTPS_ORIGIN SECRETS_FILE SHA256:TLS公钥指纹 [SSMCP_USER]` 做端到端测试。脚本会临时启动一个只挂载测试文件的发布端，等待你在中继页面批准临时发布端，再验证 MCP 会话、真实文件读取及原版客户端，结束后清理。
 
-[MIT License](LICENSE)
+[MIT + NO CLAUDE (MITNC-1.0)](LICENSE)
