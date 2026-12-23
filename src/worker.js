@@ -72,8 +72,9 @@ export default {
       if (origin !== null && origin !== url.origin) return new Response(null, { status: 403 });
       const token = bearer(request);
       if (!await matches(token, env.SSMCP_MCP_TOKEN) && !await allowMcp(env, url, token)) return denyMcp(url);
-      if (!["GET", "POST", "DELETE"].includes(request.method)) {
-        return new Response(null, { status: 405, headers: { Allow: "GET, POST, DELETE" } });
+      const inspectIdentity = request.method === "HEAD" && path === "/mcp" && !url.search;
+      if (!inspectIdentity && !["GET", "POST", "DELETE"].includes(request.method)) {
+        return new Response(null, { status: 405, headers: { Allow: path === "/mcp" ? "GET, POST, DELETE, HEAD" : "GET, POST, DELETE" } });
       }
       return relay.fetch(request);
     }
@@ -106,7 +107,11 @@ export class Relay extends DurableObject {
     if (OAUTH.has(url.pathname)) return this.devices.handle(request, url);
     if (url.pathname.startsWith(oauthPrefix + "/")) return this.clientOAuth.handle(request, url, async () => this.publisherSockets(await this.publisherEpoch(),false));
     if (url.pathname.startsWith("/tunnel/")) return this.clientOAuth.account.accepts(url.pathname.slice(8)) ? this.upgrade(request) : deny();
-    if ((url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) && !await this.clientOAuth.activeAccess(request)) return denyMcp(url);
+    if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
+      if (!await this.clientOAuth.activeAccess(request)) return denyMcp(url);
+      const identity = await this.clientOAuth.accountIdentityGate(request);
+      if (identity) return identity;
+    }
     if (this.pending + this.exchanges.size >= MAX_REQUESTS) return new Response(null, { status: 503 });
     this.pending++;
     try {

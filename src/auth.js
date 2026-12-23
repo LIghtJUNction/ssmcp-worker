@@ -27,6 +27,14 @@ export async function matches(value, secret) {
   return crypto.subtle.verify("HMAC", signingKey, signature, encoder.encode(value));
 }
 
+// Match the native receiver's origin-local account identity contract. Unlike
+// signing a token payload, return only the opaque HMAC, never its input.
+export async function accountFingerprint(secret, resource, owner) {
+  const data = "ssmcp-consumer-identity-v1\0" + resource + "\0github:github-" + owner;
+  const signature = await crypto.subtle.sign("HMAC", await key(secret), encoder.encode(data));
+  return encode(new Uint8Array(signature));
+}
+
 export async function sign(secret, purpose, payload) {
   const data = encode(encoder.encode(JSON.stringify(payload)));
   const signature = await crypto.subtle.sign("HMAC", await key(secret), encoder.encode(purpose + "." + data));

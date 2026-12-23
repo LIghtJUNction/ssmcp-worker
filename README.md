@@ -119,6 +119,11 @@ ssmcp plugin enable p2mcp --yes
 
 Worker 为 MCP 客户端提供独立的 OAuth issuer，使用授权码、S256 PKCE、新版 ChatGPT 固定回调和资源绑定。令牌仅对授权时指定的 MCP URL 有效，不能用来注册或连接发布设备。MCP 客户端授权独立于发布设备确认。若切换发布端地址，先保留原连接并验证新端点。
 
+**与 SSMCP 消费端账号配置兼容。** 当前 Worker 为活跃的根路径 OAuth 会话提供认证后的 `HEAD /mcp` 账号标识，返回 `204`、`SSMCP-Account-Identity`（本实例内稳定的匿名指纹）和 `Cache-Control: no-store`。带该标识的根路径 MCP 请求会校验身份，不匹配时拒绝。指纹不会公开 GitHub ID、令牌或会话 ID；刷新令牌后保持不变。静态 MCP Token 与旧版无会话授权仍按原有方式使用，不能作为已验证的具名账号。
+
+Worker 始终只服务一个部署时指定的 GitHub 所有者。该所有者的多次 OAuth 登录是不同授权会话，而非不同账号。需要同一中继同时服务多个真正独立的账号，请使用带 Meter 的完整 SSMCP 接收端，并参阅[消费端账号配置](https://github.com/LIghtJUNction/ssmcp/blob/main/docs/routing.md#multiple-accounts-on-one-relay)；不要把 Worker 的多个授权会话当成不同租户。
+
+
 在同一个会话中调用 `shell`。第一条列出在线设备，后两条按设备名访问。设备名以实际目录为准。
 
 ```sh

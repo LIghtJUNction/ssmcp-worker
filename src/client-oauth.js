@@ -1,10 +1,11 @@
 import { controls, clientScript, finishKey } from "./passkeys.js";
 import { Account } from "./account.js";
 import { escape as esc, githubCode, page as renderPage } from "./site.js";
-import { bearer, deny, json, matches, nonce, now, readLimited, sign, verify } from "./auth.js";
+import { accountFingerprint, bearer, deny, json, matches, nonce, now, readLimited, sign, verify } from "./auth.js";
 
 export const oauthPrefix = "/client-oauth";
 export const resourcePrefix = "/.well-known/oauth-protected-resource";
+export const accountIdentityHeader = "ssmcp-account-identity";
 const chatgptRedirect = "https://chatgpt.com/connector_platform_oauth_redirect";
 const scope = "mcp";
 const management = "ssmcp.manage";
@@ -105,6 +106,39 @@ export class ClientOAuth {
     const grant = await this.verify("access",bearer(request));
     // Static MCP tokens have already been separately verified by the front Worker.
     return !grant || this.account.active(grant.sid);
+  }
+
+  // Worker is single-owner by design. A current OAuth session proves the
+  // configured GitHub owner, never a caller's requested name or a grant ID.
+  // Static and old sessionless tokens have no verified human identity.
+  async accountIdentity(request) {
+    const url = new URL(request.url);
+    const grant = await this.verify("access", bearer(request));
+    if (url.pathname !== "/mcp" || !grant || !(grant.exp > now()) ||
+        grant.resource !== url.origin + "/mcp" || grant.scope !== scope ||
+        typeof grant.sid !== "string" || !grant.sid || !this.account.active(grant.sid)) return null;
+    return accountFingerprint(this.env.SSMCP_SIGNING_KEY, grant.resource, this.env.GITHUB_OWNER_ID);
+  }
+
+  // Called by the Durable Object before root/forward dispatch. Its OAuth
+  // session check is authoritative after the front Worker's bearer check.
+  async accountIdentityGate(request) {
+    const url = new URL(request.url);
+    const inspect = request.method === "HEAD";
+    const expected = request.headers.get(accountIdentityHeader);
+    if (!inspect && expected === null) return null;
+    const noStore = { "Cache-Control": "no-store" };
+    if (inspect && (url.pathname !== "/mcp" || url.search))
+      return new Response(null, { status: 405, headers: noStore });
+    const origin = request.headers.get("Origin");
+    if (origin !== null && origin !== url.origin)
+      return new Response(null, { status: 403, headers: noStore });
+    const identity = await this.accountIdentity(request);
+    if (!identity || (expected !== null && expected !== identity))
+      return new Response(null, { status: 403, headers: noStore });
+    if (inspect) return new Response(null, { status: 204,
+      headers: { ...noStore, [accountIdentityHeader]: identity } });
+    return null;
   }
 
   async filePrincipal(request) {

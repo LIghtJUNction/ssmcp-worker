@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { ClientOAuth } from "../src/client-oauth.js";
+import { accountIdentityHeader, ClientOAuth } from "../src/client-oauth.js";
 import { nonce, now } from "../src/auth.js";
 
 const origin = "https://relay.example.test";
@@ -133,4 +133,78 @@ test("static and legacy access use separate namespaces without grouping missing 
   assert.equal(await f.principal(legacy, "/mcp/other"), null);
   f.advance(900);
   assert.equal(await f.principal(legacy), null);
+});
+
+test("verified consumer account identity is stable across grants and refresh but scoped to this relay", async t => {
+  const f = setup(t);
+  const first = await f.authorize();
+  const second = await f.authorize();
+  const identity = await f.oauth.accountIdentity(f.request(first.access_token));
+  assert.match(identity, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(identity, createHmac("sha256", f.env.SSMCP_SIGNING_KEY)
+    .update("ssmcp-consumer-identity-v1\0" + resource + "\0github:github-" + f.env.GITHUB_OWNER_ID)
+    .digest("base64url"));
+  assert.equal(identity, await f.oauth.accountIdentity(f.request(second.access_token)));
+  assert.notEqual(await f.principal(first.access_token), await f.principal(second.access_token));
+  f.advance(1);
+  const refreshed = await (await f.refresh(first)).json();
+  assert.notEqual(refreshed.access_token, first.access_token);
+  assert.equal(identity, await f.oauth.accountIdentity(f.request(refreshed.access_token)));
+  const grant = await f.oauth.verify("access", refreshed.access_token);
+  const foreign = "https://other-relay.example/mcp";
+  const other = await f.oauth.sign("access", { ...grant, resource: foreign });
+  const foreignRequest = new Request(foreign, { headers: { Authorization: "Bearer " + other } });
+  assert.notEqual(identity, await f.oauth.accountIdentity(foreignRequest));
+  assert.equal(await f.oauth.accountIdentity(f.request(other)), null);
+});
+
+test("HEAD identity and pin require active root OAuth, reject wrong scope, audience, owner and revoked session", async t => {
+  const f = setup(t);
+  const first = await f.authorize();
+  const other = await f.authorize();
+  const grant = await f.oauth.verify("access", first.access_token);
+  const gate = (token, method = "HEAD", path = "/mcp", pin, requestOrigin) => {
+    const headers = {};
+    if (token) headers.Authorization = "Bearer " + token;
+    if (pin !== undefined) headers[accountIdentityHeader] = pin;
+    if (requestOrigin) headers.Origin = requestOrigin;
+    return f.oauth.accountIdentityGate(new Request(origin + path, { method, headers }));
+  };
+  const ok = await gate(first.access_token);
+  assert.equal(ok.status, 204);
+  assert.equal(ok.headers.get("Cache-Control"), "no-store");
+  assert.equal(await ok.text(), "");
+  const identity = ok.headers.get(accountIdentityHeader);
+  assert.match(identity, /^[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(identity, f.env.GITHUB_OWNER_ID);
+  assert.ok(!JSON.stringify([...ok.headers]).includes(first.access_token));
+  assert.equal(await gate(first.access_token, "POST", "/mcp", identity), null);
+  assert.equal((await gate(first.access_token, "POST", "/mcp", "x".repeat(43))).status, 403);
+  assert.equal((await gate(first.access_token, "POST", "/mcp", identity + ", " + identity)).status, 403);
+  assert.equal((await gate(first.access_token, "HEAD", "/mcp", identity, "https://hostile.example")).status, 403);
+  assert.equal((await gate(first.access_token, "HEAD", "/mcp?query=1")).status, 405);
+  assert.equal((await gate(first.access_token, "HEAD", "/mcp/other")).status, 405);
+  assert.equal((await gate(first.access_token, "GET", "/mcp/other", identity)).status, 403);
+  const legacy = await f.oauth.sign("access", { resource, scope: "mcp", exp: now() + 900 });
+  const wrongOwner = new ClientOAuth(f.sql,{...f.env,GITHUB_OWNER_ID:"4243"},f.devices);
+  const wrongKey = new ClientOAuth(f.sql,{...f.env,SSMCP_SIGNING_KEY:"c".repeat(64)},f.devices);
+  assert.equal(await wrongOwner.accountIdentity(f.request(first.access_token)), null);
+  assert.equal(await wrongKey.accountIdentity(f.request(first.access_token)), null);
+  for (const token of [undefined, "invalid", f.env.SSMCP_MCP_TOKEN, legacy,
+      first.refresh_token, await f.oauth.sign("access", {...grant, exp:now()}),
+      await f.oauth.sign("access", {...grant, scope:"ssmcp.manage"}),
+      await f.oauth.sign("access", {...grant, resource:origin+"/other"}),
+      await f.oauth.sign("access", {...grant, sid:"missing"})]) {
+    const denied=await gate(token);
+    assert.equal(denied.status, 403);
+    assert.equal(denied.headers.get(accountIdentityHeader), null);
+    assert.equal(denied.headers.get("Cache-Control"), "no-store");
+  }
+  // Legacy/static consumers may still use ordinary calls without a pin.
+  assert.equal(await gate(f.env.SSMCP_MCP_TOKEN,"POST"),null);
+  assert.equal(await gate(legacy,"POST"),null);
+  f.sql.exec("DELETE FROM relay_sessions WHERE id=?", grant.sid);
+  assert.equal((await gate(first.access_token)).status,403);
+  assert.equal((await gate(first.access_token,"POST","/mcp",identity)).status,403);
+  assert.equal((await gate(other.access_token)).headers.get(accountIdentityHeader),identity);
 });
