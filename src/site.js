@@ -275,7 +275,7 @@ export function site(request, url, user, webOwner = null) {
       </section>`, 200, undefined, "", webOwner);
     case "/guide":
       return page("使用指南", `<h2>在设备上启动 SSMCP</h2>
-        <p><a href="https://github.com/LIghtJUNction/ssmcp/releases">安装 SSMCP</a>，配置要发布的资源。每台设备用不同的 <code>publisher_name</code>，例如 <code>light</code>。</p>
+        <p><a href="https://github.com/LIghtJUNction/ssmcp/releases">安装 SSMCP</a>，配置要发布的资源。SSMCP 0.30.7 或后续版本的客户端可将 <code>publisher_name</code> 设置为 <code>\${HOSTNAME}</code>，启动时解析本机主机名；旧版本或需要固定自定义名称时，请设置唯一的设备名。</p>
         ${snippet("ssmcp --device-code " + user + "@" + url.host)}
         <p>打开终端中的完整链接，SSMCP 设备码会自动填入。也可以在<a href="/oauth/verify">设备授权</a>页手动输入。</p>
         <p>首次登录时，点击「复制验证码并打开 GitHub」。如需输入，请粘贴刚复制的 GitHub 验证码。验证后返回本站，核对设备并点击「允许发布」。请保持发布进程运行。</p>
@@ -283,9 +283,9 @@ export function site(request, url, user, webOwner = null) {
         <p>在 ChatGPT 中添加以下地址，选择 OAuth 和动态客户端注册，按提示完成授权。</p>
         ${snippet(endpoint)}
         <h2>查看挂载资源</h2>
-        <p>用 MCP 客户端的 <code>shell</code> 工具列出在线设备，再查看其中一台的挂载目录。将 <code>light</code> 换成实际设备名。</p>
+        <p>用 MCP 客户端的 <code>shell</code> 工具列出在线设备，再查看其中一台的挂载目录。将 <code>DEVICE</code> 换成在线列表中显示的实际设备名。</p>
         ${snippet("ls /_hosts")}
-        ${snippet("ls /_hosts/light")}`, 200, undefined, "", webOwner);
+        ${snippet("ls /_hosts/DEVICE")}`, 200, undefined, "", webOwner);
     default:
       return null;
   }

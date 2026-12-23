@@ -79,7 +79,7 @@ printf '%s\n' 'hello from SSMCP' > hello.txt
 "/hello.txt" = { source = "hello.txt", mode = "0400" }
 
 [hosts."owner@ssmcp.example.com"]
-publisher_name = "laptop"
+publisher_name = "${HOSTNAME}"
 ```
 
 ```sh
@@ -96,7 +96,7 @@ ssmcp -F publisher.toml --device-code owner@ssmcp.example.com
 
 已授权的发布端继续使用保存的凭据。升级时若有正在等待的旧设备码，请重新发起登录。
 
-授权成功后保持发布进程运行。以后可用 `ssmcp -F publisher.toml --background owner@主机名` 启动已授权的设备。每台设备在配置中使用不同的 `publisher_name`。
+授权成功后保持发布进程运行。以后可用 `ssmcp -F publisher.toml --background owner@主机名` 启动已授权的设备。`${HOSTNAME}` 需要 SSMCP 0.30.7 或后续版本的发布端，并在启动时解析本机主机名。旧版本请继续使用明确的自定义名称。需要一个固定自定义名称时，才在配置中显式设置 `publisher_name`，并确保同一账号下各设备名称唯一。
 
 ## 发布端插件
 
