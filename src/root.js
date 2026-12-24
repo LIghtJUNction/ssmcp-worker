@@ -4,6 +4,7 @@ import { AgentFiles, instructions } from "./agents.js";
 import { Federation } from "./federation.js";
 import { json, nonce, now, readLimited } from "./auth.js";
 import { receiveTool } from "./transfers.js";
+import { icon } from "./brand.js";
 
 const sessionHeader = "mcp-session-id";
 const protocolHeader = "mcp-protocol-version";
@@ -13,6 +14,9 @@ const mcp = "io.modelcontextprotocol/";
 const protocols = ["2025-11-25", "2025-06-18", "2025-03-26"];
 const supported = [modern, ...protocols];
 const serverInfo = { name: "ssmcpd", version: "0.27.0" };
+const brandedServerInfo = { ...serverInfo, title: "SSMCP Worker Relay",
+  description: "Secure Sharing MCP: access explicitly authorized mounted resources through the Worker relay.",
+  websiteUrl: "https://github.com/LIghtJUNction/ssmcp-worker", icons: [icon] };
 const capabilities = { tools: {} };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -125,7 +129,7 @@ export class Root {
       const key = "ssmcp-" + nonce();
       const state = { ...shellState(peers()), ready: false };
       this.sql.exec("INSERT INTO root_sessions VALUES (?,?,?,?)", key, epoch, now()+3600, JSON.stringify(state));
-      const reply = json({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion, capabilities, serverInfo, instructions } });
+      const reply = json({ jsonrpc: "2.0", id: rpc.id, result: { protocolVersion, capabilities, serverInfo: protocolVersion === protocols[0] ? brandedServerInfo : serverInfo, instructions } });
       reply.headers.set(sessionHeader, key);
       return reply;
     }
@@ -184,7 +188,7 @@ export class Root {
     if (requested !== modern) return error(-32022, "Unsupported protocol version", { requested, supported });
 
     const complete = result => json({ jsonrpc: "2.0", id, result: { ...result, resultType: "complete",
-      _meta: { ...result._meta, [mcp + "serverInfo"]: serverInfo } } });
+      _meta: { ...result._meta, [mcp + "serverInfo"]: ["server/discover", "tools/list"].includes(method) ? brandedServerInfo : serverInfo } } });
     const cache = { ttlMs: 0, cacheScope: "private" };
     if (method === "server/discover") return complete({ supportedVersions: supported, capabilities, instructions, ...cache });
     if (method === "tools/list") return complete({ tools: this.tools(), ...cache });

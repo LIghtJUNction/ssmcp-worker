@@ -1,6 +1,7 @@
 import { terminalResult } from "../src/terminal.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { Root } from "../src/root.js";
@@ -71,6 +72,37 @@ async function setup(t, env = {}) {
   return { root, devices, calls, request, open, shell, modern, publisher };
 }
 
+function verifyBrand(info) {
+  assert.equal(info.name, "ssmcpd");
+  assert.equal(info.version, "0.27.0");
+  assert.equal(info.title, "SSMCP Worker Relay");
+  assert.equal(info.websiteUrl, "https://github.com/LIghtJUNction/ssmcp-worker");
+  assert.equal(info.icons.length, 1);
+  const {src, mimeType, sizes} = info.icons[0];
+  assert.equal(mimeType, "image/png");
+  assert.deepEqual(sizes, ["256x256"]);
+  assert.ok(src.startsWith("data:image/png;base64,"));
+  const bytes = Buffer.from(src.split(",")[1], "base64");
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), "59b4ddecefe95b234b6ba5d5a7b3dfa10b1843173abcc6bcd3688e6a06af5252");
+  assert.deepEqual([...bytes.subarray(0, 8)], [137,80,78,71,13,10,26,10]);
+  assert.equal(bytes.readUInt32BE(16), 256);
+  assert.equal(bytes.readUInt32BE(20), 256);
+}
+
+test("legacy initialize retains original schema before icon support", async t => {
+  const { request, modern } = await setup(t);
+  for (const version of ["2025-11-25", "2025-06-18", "2025-03-26"]) {
+    const response = await request("initialize", { protocolVersion: version }, 1);
+    assert.equal(response.status, 200);
+    const result = (await response.json()).result;
+    assert.equal(result.protocolVersion, version);
+    if (version === "2025-11-25") verifyBrand(result.serverInfo);
+    else assert.deepEqual(result.serverInfo, { name: "ssmcpd", version: "0.27.0" });
+  }
+  const result = (await (await modern("tools/call", { name: "shell", arguments: { command: "help" } })).json()).result;
+  assert.deepEqual(result._meta["io.modelcontextprotocol/serverInfo"], { name: "ssmcpd", version: "0.27.0" });
+});
+
 test("modern discovery and direct listing need no initialization or session", async t => {
   const { modern, publisher } = await setup(t);
   for (const method of ["tools/list", "server/discover"]) {
@@ -80,7 +112,7 @@ test("modern discovery and direct listing need no initialization or session", as
     const { id, result } = await response.json();
     assert.equal(id, "rpc");
     assert.equal(result.resultType, "complete");
-    assert.equal(result._meta["io.modelcontextprotocol/serverInfo"].name, "ssmcpd");
+    verifyBrand(result._meta["io.modelcontextprotocol/serverInfo"]);
     assert.equal(result.cacheScope, "private");
     assert.equal(result.ttlMs, 0);
     if (method === "tools/list") assert.deepEqual(result.tools.map(tool => tool.name), ["shell"]);
