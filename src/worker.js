@@ -5,7 +5,7 @@ import { Devices, discovery, publisherPurpose } from "./device.js";
 import { allowMcp, ClientOAuth, denyMcp, metadata, oauthPrefix } from "./client-oauth.js";
 import { Exchange, requestBytes, retryable, transferCodec } from "./http-tunnel.js";
 import { contextPath } from "./context.js";
-import { admin, adminPath, relayInfo, signedInWebOwner } from "./admin.js";
+import { admin, adminPath, handleEmailCallback, relayInfo, signedInWebOwner } from "./admin.js";
 import { site } from "./site.js";
 import { Root, modern } from "./root.js";
 import { Transfers } from "./transfers.js";
@@ -97,6 +97,9 @@ export class Relay extends DurableObject {
 
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === "/auth/email/callback" || url.pathname === "/auth/email/consume") {
+      return handleEmailCallback(request, url, relay);
+    }
     if (url.pathname === adminPath || url.pathname === contextPath) {
       return admin(request, url, this.devices, async () => this.publisherSockets(await this.publisherEpoch(), false), this.root.guides);
     }

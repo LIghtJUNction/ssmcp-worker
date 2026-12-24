@@ -1,6 +1,16 @@
 import { createHash } from "node:crypto";
 
-const css = `:root {
+const css = `.auth-grid { display: grid; gap: 1rem; margin-top: 1.25rem; }
+.card { border: 1px solid var(--line); border-radius: .35rem; padding: 1.15rem 1.25rem; background: var(--code); }
+.card h2 { font-size: 1.15rem; margin: 0 0 .45rem; }
+.badge { display: inline-flex; align-items: center; gap: .3rem; padding: .15rem .55rem; border-radius: 999px; font: 500 .76rem/1.4 var(--mono); border: 1px solid var(--line); color: var(--muted); background: var(--page); }
+.badge.ok { color: var(--ink); border-color: var(--ink); }
+.binding-list { list-style: none; padding: 0; margin: .75rem 0 0; display: grid; gap: .55rem; }
+.binding-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; padding: .6rem .75rem; border: 1px solid var(--line); border-radius: .25rem; background: var(--page); }
+.notice { margin-top: 1rem; padding: .75rem .95rem; border-inline-start: 3px solid var(--ink); background: var(--code); font-size: .94rem; }
+.notice.warn { border-inline-start-color: var(--danger); }
+
+:root {
   color-scheme: light dark;
   --page: #faf9f6;
   --ink: #25241f;
