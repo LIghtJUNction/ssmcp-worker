@@ -26,6 +26,8 @@
 
 客户端可读 `GET /oauth/relay/v1` 获取计费模式、管理路径、上下文路径、支持的功能以及构建接收端所用的 Rust 提交。该实例固定为免费模式。
 
+**虚拟目录兼容性：** Worker v0.2.3 继续使用已授权的原有路径（例如 `/_hosts/设备名`）。Native SSMCP 的可选只读 FHS 预览属于另一实现，Worker 当前版本不提供该能力，也不承诺 Native 多账户 `/home` 布局。客户端请以各中继实际公布的能力为准。
+
 ## 1. 部署 Worker
 
 准备 Cloudflare 账号、已在该账号启用的域名、Node.js 22.19 或更新版本、Rust 1.100 和 rustup、Git、OpenSSL 和 curl。在发布设备上可安装经过实测兼容的原版 [SSMCP 0.30.11](https://github.com/LIghtJUNction/ssmcp/releases/tag/v0.30.11)。Worker 的共享 WASM 接收端源码仍固定于 v0.27.0；暂不提供 native batch 及 Meter 专属功能。命令示例使用 POSIX shell。
