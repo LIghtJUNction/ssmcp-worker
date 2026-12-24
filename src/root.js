@@ -1,4 +1,5 @@
 import { agentIdField, mailboxHelp, Mailboxes } from "./mailboxes.js";
+import { ToolRegistry } from "./tools.js";
 import { terminalResult } from "./terminal.js";
 import { AgentFiles, instructions } from "./agents.js";
 import { Federation } from "./federation.js";
@@ -87,17 +88,27 @@ export class Root {
       this.tool.description += "\nCopy between devices with transfer SOURCE DESTINATION or transfer JSON. Receive a selected file with receive_file JSON and the separate file input. Inspect jobs with transfer status/list/resume/cancel. File transfers require the account root.";
     }
     if (this.federation.config) this.tool.description += "\nUse ls /_shared for trusted relays. Access grants with /_shared/RELAY/NAME or /_users/OWNER@RELAY/~DEVICE/PATH. Only explicitly granted files support write or fixed exec without arguments.";
-    this.accountTools = [this.tool, receiveTool].map(tool => ({
+    const withAgent = tool => ({
       ...tool,
       description: tool.name === "shell" ? tool.description + "\n" + mailboxHelp : tool.description,
       inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, agent_id: agentIdField } },
-    }));
+    });
+    const shellAccountTool = withAgent(this.tool);
+    const receiveAccountTool = withAgent(receiveTool);
+    this.accountTools = [shellAccountTool, receiveAccountTool];
+    this.toolRegistry = new ToolRegistry(
+      env,
+      {
+        shell: shellAccountTool,
+        receive_file: receiveAccountTool,
+      },
+      id => id !== "receive_file" || Boolean(this.transfers),
+    );
     sql.exec("CREATE TABLE IF NOT EXISTS root_sessions (id TEXT PRIMARY KEY, epoch TEXT, expires INTEGER, state TEXT)");
   }
 
   tools(restricted = false) {
-    if (restricted) return [this.tool];
-    return this.transfers ? this.accountTools : [this.accountTools[0]];
+    return this.toolRegistry.list(restricted);
   }
 
   async handle(request, epoch, peers, send, audience = epoch, files) {
@@ -157,8 +168,7 @@ export class Root {
       else if (rpc.method === "ping") response = json({ jsonrpc: "2.0", id: rpc.id, result: {} });
       else if (!state.ready) return empty(400);
       else if (rpc.method === "tools/list") response = json({ jsonrpc: "2.0", id: rpc.id, result: { tools: this.tools(state.restricted) } });
-      else if (rpc.method === "tools/call" && (rpc.params?.name === "shell" ||
-          (rpc.params?.name === "receive_file" && this.transfers))) {
+      else if (rpc.method === "tools/call" && this.toolRegistry.isAllowed(rpc.params?.name)) {
         const result = await this.invoke(state, rpc.params, peers, send, audience, new URL(request.url).origin, files, epoch, id);
         response = json({ jsonrpc: "2.0", id: rpc.id, result });
       } else return json({ jsonrpc: "2.0", id: rpc.id, error: { code: -32601, message: "Only the filesystem shell is exposed" } });
@@ -193,7 +203,7 @@ export class Root {
     if (method === "server/discover") return complete({ supportedVersions: supported, capabilities, instructions, ...cache });
     if (method === "tools/list") return complete({ tools: this.tools(), ...cache });
     if (method !== "tools/call") return error(-32601, "Method not found");
-    if (name !== "shell" && !(name === "receive_file" && this.transfers)) return error(-32602, "Unknown tool");
+    if (!this.toolRegistry.isAllowed(name)) return error(-32602, "Unknown tool");
 
     // A single program can use cd/chroot across stages. No publisher session
     // survives the request, even if initialization fails or a link is evicted.
@@ -206,8 +216,13 @@ export class Root {
   }
 
   async invoke(state, params, peers, send, audience, origin, files, epoch, session) {
+    const toolId = this.toolRegistry.resolve(params.name);
+    if (!toolId) return failure("Unknown tool");
+    if (this.toolRegistry.isRootOnly(toolId) && state.restricted) {
+      return failure(`${params.name} requires the authenticated account root MCP endpoint`);
+    }
     return this.mailboxes.run(epoch, files?.owner, session, state, params, async () => {
-      if (params.name === "receive_file") {
+      if (toolId === "receive_file") {
         return this.transfers.receive(params.arguments, { ...files, restricted: !!state.restricted });
       }
       return terminalResult(params, await this.shell(state, params.arguments, peers, send, audience, origin, files));
