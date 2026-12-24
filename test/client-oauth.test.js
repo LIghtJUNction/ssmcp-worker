@@ -51,7 +51,9 @@ test("browser OAuth requires GitHub owner approval, exact callback, S256, and si
   };
   const post = (path, data, headers) => call(path, { method: "POST", body: new URLSearchParams(data), headers });
   const register = (url) => call("register", { method: "POST", body: JSON.stringify({ redirect_uris: [url] }) });
-  assert.equal((await register("https://evil.example/cb")).status, 400);
+  assert.equal((await register("http://evil.example/cb")).status, 400);
+  assert.equal((await register("javascript:alert(1)")).status, 400);
+  assert.equal((await register("https://oauth-redirect.googleusercontent.com/r/gemini")).status, 201);
   const { client_id } = await (await register(redirect)).json();
   const code_verifier = "v".repeat(44);
   const params = { client_id, response_type: "code", state: "state-test", redirect_uri: redirect,

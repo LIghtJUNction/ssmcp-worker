@@ -244,7 +244,7 @@ export function page(title, body, status = 200, setCookie, redirect = "", webOwn
     status, headers: {
       "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
       "Referrer-Policy": "same-origin", "X-Frame-Options": "DENY", "X-Robots-Tag": "noindex, nofollow",
-      "Content-Security-Policy": `default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'${redirect ? " " + redirect : ""}; frame-ancestors 'none'`,
+      "Content-Security-Policy": `default-src 'none'; style-src 'self'; script-src 'self'; base-uri 'none'; form-action 'self'${redirect ? (redirect.startsWith("https://") ? " https:" : " " + redirect) : ""}; frame-ancestors 'none'`,
       ...(setCookie ? { "Set-Cookie": setCookie } : {}),
     },
   });

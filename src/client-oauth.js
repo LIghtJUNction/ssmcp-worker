@@ -15,6 +15,16 @@ function nativeRedirect(value) {
   const match = typeof value === "string" && /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/callback$/.exec(value);
   return !!match && Number(match[1]) <= 65535;
 }
+function httpsRedirect(value) {
+  if (typeof value !== "string" || value.length < 1 || value.length > 512) return false;
+  try {
+    const u = new URL(value);
+    return u.protocol === "https:" && !!u.hostname && !u.username && !u.password && !u.hash && !u.search;
+  } catch { return false; }
+}
+function validRedirect(value) {
+  return httpsRedirect(value) || nativeRedirect(value);
+}
 const cookie = "__Host-ssmcp-flow";
 const accessTtl = 900;
 const refreshTtl = 30 * 86400;
@@ -68,7 +78,12 @@ export async function allowMcp(env, url, token) {
 
 function page(form, browser, status = 200, redirect = chatgptRedirect) {
   const setCookie = browser ? cookie + "=" + browser + "; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600" : null;
-  return renderPage(nativeRedirect(redirect) ? "连接本机应用" : "连接 ChatGPT", form, status, setCookie, redirect);
+  const title = nativeRedirect(redirect)
+    ? "连接本机应用"
+    : redirect === chatgptRedirect
+      ? "连接 ChatGPT"
+      : "连接 MCP 客户端";
+  return renderPage(title, form, status, setCookie, redirect);
 }
 
 function button(phase, ticket, label) {
@@ -176,11 +191,18 @@ export class ClientOAuth {
       let data;
       try { data = JSON.parse(body); } catch { return error("invalid_client_metadata"); }
       const uris = data?.redirect_uris;
-      if (!Array.isArray(uris) || uris.length !== 1 || (uris[0] !== chatgptRedirect && !nativeRedirect(uris[0])) ||
+      if (!Array.isArray(uris) || uris.length < 1 || uris.length > 10 ||
+          new Set(uris).size !== uris.length || !uris.every(validRedirect) ||
+          (uris.some(nativeRedirect) && uris.length !== 1) ||
           (data.token_endpoint_auth_method != null && data.token_endpoint_auth_method !== "none")) return error("invalid_redirect_uri");
-      const client_id = await this.sign("registration", { id: nonce(), issuer: url.origin, redirect: uris[0] });
+      const clientName = typeof data.client_name === "string" ? data.client_name.trim().slice(0, 100) : "";
+      const reg = uris.length === 1
+        ? { id: nonce(), issuer: url.origin, redirect: uris[0], ...(clientName ? { name: clientName } : {}) }
+        : { id: nonce(), issuer: url.origin, redirects: uris, ...(clientName ? { name: clientName } : {}) };
+      const client_id = await this.sign("registration", reg);
       return json({ client_id, redirect_uris: uris, token_endpoint_auth_method: "none",
-        response_types: ["code"], grant_types: ["authorization_code", "refresh_token"] }, 201);
+        response_types: ["code"], grant_types: ["authorization_code", "refresh_token"],
+        ...(clientName ? { client_name: clientName } : {}) }, 201);
     }
     const form = new URLSearchParams(body);
     if (path === "/token") return this.token(url, form);
@@ -291,18 +313,23 @@ export class ClientOAuth {
     const registration = await this.verify("registration", client);
     if (!registration || registration.issuer !== url.origin) return error("invalid_client");
     const state = p.get("state");
-    const resource = p.get("resource");
+    const resource = p.get("resource") || (url.origin + "/mcp");
     const challenge = p.get("code_challenge");
     // Only a loopback client may request management, explicitly, for the root MCP resource.
-    const redirect = registration.redirect ?? chatgptRedirect;
-    const native = nativeRedirect(redirect);
+    const allowedRedirects = Array.isArray(registration.redirects)
+      ? registration.redirects
+      : [registration.redirect ?? chatgptRedirect];
+    const requestedRedirect = p.get("redirect_uri");
+    const redirect = allowedRedirects.includes(requestedRedirect) ? requestedRedirect : null;
+    const native = !!redirect && nativeRedirect(redirect);
     const loopback = native && p.get("ssmcp_completion") === "loopback";
     if (p.has("ssmcp_completion") && !loopback) return error("invalid_request");
-    const manage = native && p.get("scope") === combined && resource === url.origin + "/mcp";
-    if (p.get("response_type") !== "code" || p.get("redirect_uri") !== redirect ||
+    const rawScope = p.get("scope")?.trim() ?? "";
+    const manage = native && rawScope === combined && resource === url.origin + "/mcp";
+    if (p.get("response_type") !== "code" || !redirect ||
         !state || state.length > 512 || p.get("code_challenge_method") !== "S256" ||
         !challengePattern.test(challenge ?? "") || !validResource(resource, url.origin) ||
-        (p.has("scope") && p.get("scope") !== scope && !manage)) return error("invalid_request");
+        (rawScope && rawScope !== scope && !manage)) return error("invalid_request");
     const browser = nonce(32);
     const audience = manage ? this.devices.publisher.audience(url) : undefined;
     const signed = await this.sign("consent", { browser, state, resource, challenge, client, issuer: url.origin,
@@ -320,8 +347,11 @@ export class ClientOAuth {
       return page(notice + extra + keys + setup + button("start", signed, manage ? "同意管理设备并验证 GitHub 账号" : "同意并验证 GitHub 账号"),
         browser, 200, redirect);
     }
-    return page("<p>授权后，ChatGPT 可以调用 <code>" + esc(new URL(resource).pathname) +
-      "</code> 下挂载的工具。若设备允许写入，工具也可以修改资源。</p>" + button("start", signed, "验证 GitHub 账号"), browser);
+    const clientLabel = registration.name || (redirect === chatgptRedirect ? "ChatGPT" : new URL(redirect).host);
+    return page("<p>授权后，<strong>" + esc(clientLabel) + "</strong> 可以调用 <code>" + esc(new URL(resource).pathname) +
+      "</code> 下挂载的工具。若设备允许写入，工具也可以修改资源。</p>" +
+      "<p>授权结果将返回 <code>" + esc(new URL(redirect).origin) + "</code>。</p>" +
+      button("start", signed, "验证 GitHub 账号"), browser, 200, redirect);
   }
 
   async token(url, form) {
@@ -334,9 +364,13 @@ export class ClientOAuth {
     if (kind === "authorization_code") {
       const verifier = form.get("code_verifier");
       grant = await this.verify("code", form.get("code"));
-      const redirect = registration.redirect ?? chatgptRedirect;
-      if (!grant || form.get("redirect_uri") !== redirect || (grant.redirect ?? chatgptRedirect) !== redirect ||
+      const allowedRedirects = Array.isArray(registration.redirects)
+        ? registration.redirects
+        : [registration.redirect ?? chatgptRedirect];
+      const reqRedirect = form.get("redirect_uri");
+      if (!grant || !allowedRedirects.includes(reqRedirect) || (grant.redirect ?? chatgptRedirect) !== reqRedirect ||
           !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier ?? "") || await digest(verifier) !== grant.challenge) return error("invalid_grant");
+      resource ||= grant.resource;
     } else if (kind === "refresh_token") {
       grant = await this.verify("refresh", form.get("refresh_token"));
       resource ??= grant?.resource;
