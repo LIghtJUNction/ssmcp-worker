@@ -117,7 +117,7 @@ ssmcp plugin enable p2mcp --yes
 
 打开中继首页，复制 `$worker/mcp` 作为 Streamable HTTP URL，选择 OAuth 和 Dynamic Client Registration。核对页面显示的资源路径后，用部署时指定的 GitHub 账号完成验证。返回原标签页后，页面会检查结果并跳转到 ChatGPT。不需要把静态 MCP Token 复制到 ChatGPT。
 
-Worker 为 MCP 客户端提供独立的 OAuth issuer，使用授权码、S256 PKCE、新版 ChatGPT 固定回调和资源绑定。令牌仅对授权时指定的 MCP URL 有效，不能用来注册或连接发布设备。MCP 客户端授权独立于发布设备确认。若切换发布端地址，先保留原连接并验证新端点。
+Worker 为 MCP 客户端提供独立的 OAuth issuer，使用授权码、S256 PKCE、资源绑定，并支持新版 ChatGPT 固定回调及合法的 HTTPS OAuth 回调地址（例如 Gemini，并放宽对应 HTTPS `form-action` CSP）。令牌仅对授权时指定的 MCP URL 有效，不能用来注册或连接发布设备。MCP 客户端授权独立于发布设备确认。若切换发布端地址，先保留原连接并验证新端点。
 
 **与 SSMCP 消费端账号配置兼容。** 当前 Worker 为活跃的根路径 OAuth 会话提供认证后的 `HEAD /mcp` 账号标识，返回 `204`、`SSMCP-Account-Identity`（本实例内稳定的匿名指纹）和 `Cache-Control: no-store`。带该标识的根路径 MCP 请求会校验身份，不匹配时拒绝。指纹不会公开 GitHub ID、令牌或会话 ID；刷新令牌后保持不变。静态 MCP Token 与旧版无会话授权仍按原有方式使用，不能作为已验证的具名账号。
 
@@ -183,6 +183,19 @@ Worker 使用现有设备连接，每块最多传输 1 MiB。设备先写入临�
 
 单个文件上限为 8 GiB，任务有效期为 15 分钟，每个中继同时接收一个文件。实际完成时间取决于源站和设备速度。恢复任务要求临时链接仍有效，且原设备发布进程保持同一会话。Worker 重启后会保留任务回执并将未完成任务标记为暂停，恢复时先向设备确认已写入的偏移量。缩小根目录后的会话无法发起文件接收。
 
+
+### 顶层 MCP 工具配置（`SSMCP_TOOLS`）
+
+Worker 默认暴露 `shell` 与 `receive_file` 两个顶层 MCP 工具，可通过环境变量 `SSMCP_TOOLS`（JSON 对象）在不改动路由代码的情况下按工具覆写开关、公开名称、描述与作用域：
+
+```json
+{
+  "shell": { "enabled": true, "name": "shell", "description": "...", "root_only": false },
+  "receive_file": { "enabled": true, "root_only": true }
+}
+```
+
+支持字段：`enabled`（布尔）、`name`（`[A-Za-z0-9_-]{1,64}`）、`description`（非空字符串）、`root_only`（布尔）。未知工具名或非法字段会在初始化时直接报错。
 
 ## 4. 与其他中继分享挂载资源
 
