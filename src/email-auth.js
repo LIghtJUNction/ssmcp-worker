@@ -88,30 +88,47 @@ export function removeBinding(sql, ownerId, provider, subject) {
   return { ok: true };
 }
 
+export function isMailerConfigured(env) {
+  return Boolean(
+    typeof env?.RESEND_API_KEY === "string" && env.RESEND_API_KEY.trim() &&
+    typeof env?.EMAIL_FROM === "string" && env.EMAIL_FROM.trim()
+  );
+}
+
 export async function sendMagicLinkEmail(env, { to, link, purpose, expiresInMinutes }) {
-  const apiKey = env?.RESEND_API_KEY;
-  const from = env?.EMAIL_FROM;
+  const apiKey = typeof env?.RESEND_API_KEY === "string" ? env.RESEND_API_KEY.trim() : "";
+  const from = typeof env?.EMAIL_FROM === "string" ? env.EMAIL_FROM.trim() : "";
   if (!apiKey || !from) {
     return { sent: false, reason: "mailer_unconfigured" };
   }
   const actionText = purpose === "bind" ? "绑定邮箱到 SSMCP 中继账号" : "登录 SSMCP 中继账号";
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from,
-      to: [to],
-      subject: `SSMCP — ${actionText}`,
-      text: `点击以下一次性链接完成${actionText}（${expiresInMinutes} 分钟内有效，无需验证码）：\n\n${link}\n\n如非本人操作请忽略此邮件。`,
-    }),
-  });
-  if (!response.ok) {
-    return { sent: false, reason: `resend_${response.status}` };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        "Idempotency-Key": createHash("sha256").update(`${purpose}:${to}:${link}`).digest("hex"),
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        from,
+        to: [to],
+        subject: `SSMCP — ${actionText}`,
+        text: `点击以下一次性链接完成${actionText}（${expiresInMinutes} 分钟内有效，无需验证码）：\n\n${link}\n\n如非本人操作请忽略此邮件。`,
+      }),
+    });
+    if (!response.ok) {
+      return { sent: false, reason: `resend_${response.status}` };
+    }
+    return { sent: true, provider: "resend" };
+  } catch (err) {
+    return { sent: false, reason: err?.name === "AbortError" ? "resend_timeout" : "resend_network_error" };
+  } finally {
+    clearTimeout(timer);
   }
-  return { sent: true, provider: "resend" };
 }
 
 export async function issueMagicLink(env, sql, origin, { email, purpose = "login", ownerId = "" }) {
