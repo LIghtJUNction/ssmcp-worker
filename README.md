@@ -252,3 +252,26 @@ python3 scripts/check-share.py --ssmcp-root ../ssmcp --bin-dir ../ssmcp/target/d
 - `npm test` 验证站内设备码、管理员身份、MCP 客户端授权、设备切换、网页和 HTTP 隧道解析。使用 `node scripts/smoke.mjs HTTPS_ORIGIN SECRETS_FILE SHA256:TLS公钥指纹 [SSMCP_USER]` 做端到端测试。脚本会临时启动一个只挂载测试文件的发布端，等待你在中继页面批准临时发布端，再验证 MCP 会话、真实文件读取及原版客户端，结束后清理。
 
 [MIT + NO CLAUDE (MITNC-1.0)](LICENSE)
+
+## 邮箱 Magic Link 登录与绑定部署
+
+网页管理端（`/account/admin`）支持一次性邮箱登录链接（无需复制验证码），并在登录后管理邮箱、OAuth 与 Passkey 绑定。
+
+### 环境变量与 Secret
+- `RESEND_API_KEY`：Resend API 密钥（写入 `~/.config/ssmcp-worker/secrets.env` 或通过 `npx wrangler secret put RESEND_API_KEY` 注入）。
+- `EMAIL_FROM`：已在 Resend 完成域名验证的发件人地址（如 `SSMCP <noreply@your-verified-domain>`）。
+
+### 部署命令
+```sh
+cd /home/lightjunction/Documents/GITHUB/ssmcp-worker
+npx wrangler whoami
+npm test
+npm run deploy -- --secrets-file "${XDG_CONFIG_HOME:-$HOME/.config}/ssmcp-worker/secrets.env"
+npx wrangler deployments list
+```
+
+### 冒烟检查
+1. 核对 `/.well-known/oauth-authorization-server` 可访问，且未登录访问 `/account/admin` 返回 `401` 并展示邮箱一键登录表单。
+2. 在 `/account/admin` 提交邮箱后确认收到 Resend 邮件（生产环境不应依赖调试链接回显）。
+3. 仅请求 `GET /auth/email/callback?token=...` 时应停留在确认页（防邮件客户端预取）；提交 `POST /auth/email/consume` 后应 `303` 跳转 `/account/admin` 并签发 `__Host-ssmcp-admin`，重放同一 token 应被拒绝。
+4. 登录后核对邮箱/OAuth/Passkey 绑定列表，验证跨账号绑定冲突拦截（`binding_conflict`）与最后一种登录方式解绑保护（`last_login_method`）。
