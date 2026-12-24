@@ -1,6 +1,6 @@
 {
   "name": "ssmcp-worker",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Deploy a private SSMCP receiver on Cloudflare Workers",
   "scripts": {
     "receiver": "node scripts/receiver.mjs",
