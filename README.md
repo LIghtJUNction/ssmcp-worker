@@ -28,7 +28,7 @@
 
 ## 1. 部署 Worker
 
-准备 Cloudflare 账号、已在该账号启用的域名、Node.js 22.19 或更新版本、Rust 1.100 和 rustup、Git、OpenSSL 和 curl。在发布设备上安装原版 [SSMCP 0.27.0](https://github.com/LIghtJUNction/ssmcp/releases/tag/v0.27.0)。命令示例使用 POSIX shell。
+准备 Cloudflare 账号、已在该账号启用的域名、Node.js 22.19 或更新版本、Rust 1.100 和 rustup、Git、OpenSSL 和 curl。在发布设备上可安装经过实测兼容的原版 [SSMCP 0.30.11](https://github.com/LIghtJUNction/ssmcp/releases/tag/v0.30.11)。Worker 的共享 WASM 接收端源码仍固定于 v0.27.0；暂不提供 native batch 及 Meter 专属功能。命令示例使用 POSIX shell。
 
 ```sh
 git clone https://github.com/LIghtJUNction/ssmcp-worker.git
