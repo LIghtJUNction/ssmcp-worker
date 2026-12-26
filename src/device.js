@@ -11,8 +11,11 @@ export const publisherPurpose = (env) => "github-publisher:" + env.GITHUB_OWNER_
 const refreshPurpose = (env) => "github-refresh:" + env.GITHUB_OWNER_ID;
 
 export function discovery(url, user) {
+  if (url.pathname === "/.well-known/oauth-protected-resource/tunnel") {
+    return json({ resource: url.origin + "/tunnel", authorization_servers: [url.origin + "/"], scopes_supported: ["publish"] });
+  }
   const resource = url.origin + "/tunnel/" + user;
-  if (url.pathname === "/.well-known/oauth-protected-resource/tunnel/" + user) {
+  if (user && url.pathname === "/.well-known/oauth-protected-resource/tunnel/" + user) {
     return json({ resource, authorization_servers: [url.origin + "/"], scopes_supported: ["publish"] });
   }
   if (url.pathname === "/.well-known/oauth-authorization-server") {
@@ -155,7 +158,8 @@ export class Devices {
     if (url.pathname === "/oauth/register") {
       return json({ client_id: await sign(key, "registration", { id: nonce(), exp: time + DEVICE_TTL }) }, 201);
     }
-    if ((form.get("resource") !== resource && form.get("resource") !== url.origin + "/tunnel/" + profile.profile.account) || !client) return error("invalid_request");
+    const reqResource = form.get("resource");
+    if ((reqResource !== url.origin + "/tunnel" && reqResource !== resource && reqResource !== url.origin + "/tunnel/" + profile.profile.account) || !client) return error("invalid_request");
     if (url.pathname === "/oauth/device") {
       const registered = await verify(key, "registration", client);
       if (!registered || registered.exp <= time || form.get("scope") !== "publish") return error("invalid_client");

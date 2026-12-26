@@ -15,11 +15,13 @@ test("personal relay uses the current host and root MCP endpoint", async () => {
   assert.match(home, /https:\/\/relay\.example\.org\/mcp<\/code>/);
   assert.match(home, /action="\/oauth\/verify" method="get"/);
   assert.match(home, /name="user_code"/);
+  assert.match(home, /ssmcp rescue relay\.example\.org<\/code>/);
   const guide = await visit("/guide").text();
-  assert.match(guide, /ssmcp --device-code alice@relay\.example\.org/);
+  assert.match(guide, /ssmcp rescue relay\.example\.org<\/code>/);
+  assert.match(guide, /ssmcp rescue relay\.example\.org --init<\/code>/);
+  assert.match(guide, /ssmcp --device-code relay\.example\.org<\/code>/);
   assert.match(guide, /ls \/_hosts<\/code>/);
   assert.match(guide, /ls \/_hosts\/DEVICE/);
-  assert.ok(guide.includes("<code>${HOSTNAME}</code>"));
 });
 
 test("home links carry only the publisher user code to the verification page", () => {

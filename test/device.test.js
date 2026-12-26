@@ -139,3 +139,13 @@ test("Worker verifies the owner separately, binds each decision to its device an
   const previous = await sign(env.SSMCP_SIGNING_KEY, "refresh", { client: approved.client_id, exp: now() + 3600 });
   assert.equal((await post("/oauth/token", { ...refresh, refresh_token: previous })).status, 400);
 });
+
+test("username-less /tunnel discovery returns /tunnel protected resource metadata", async () => {
+  const { discovery } = await import("../src/device.js");
+  const url = new URL("https://relay.example.org/.well-known/oauth-protected-resource/tunnel");
+  const res = discovery(url, null);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.resource, "https://relay.example.org/tunnel");
+  assert.deepEqual(body.scopes_supported, ["publish"]);
+});

@@ -53,12 +53,12 @@ export default {
       ? await signedInWebOwner(request, url, env) : null;
     const page = site(request, url, env.SSMCP_USER, webOwner);
     if (page) return page;
-    if (path.startsWith("/.well-known/oauth-protected-resource/tunnel/") && request.method === "GET")
+    if ((path === "/.well-known/oauth-protected-resource/tunnel" || path.startsWith("/.well-known/oauth-protected-resource/tunnel/")) && request.method === "GET")
       return env.RELAY.getByName("instance").fetch(request);
     if (path.startsWith("/.well-known/") && request.method === "GET") return metadata(url) ?? discovery(url, env.SSMCP_USER);
     const relay = env.RELAY.getByName("instance");
     if (path === adminPath || path === contextPath || OAUTH.has(path) || path.startsWith(oauthPrefix + "/")) return relay.fetch(request);
-    if (path.startsWith("/tunnel/") && namePattern.test(path.slice(8))) {
+    if (path === "/tunnel" || (path.startsWith("/tunnel/") && namePattern.test(path.slice(8)))) {
       if (request.headers.has("Origin") || url.search) return deny();
       return relay.fetch(request);
     }
@@ -103,12 +103,16 @@ export class Relay extends DurableObject {
     if (url.pathname === adminPath || url.pathname === contextPath) {
       return admin(request, url, this.devices, async () => this.publisherSockets(await this.publisherEpoch(), false), this.root.guides);
     }
+    if (url.pathname === "/.well-known/oauth-protected-resource/tunnel") {
+      return discovery(url, null);
+    }
     if (url.pathname.startsWith("/.well-known/oauth-protected-resource/tunnel/")) {
       const name = url.pathname.split("/").pop();
       return this.clientOAuth.account.accepts(name) ? discovery(url,name) : deny();
     }
     if (OAUTH.has(url.pathname)) return this.devices.handle(request, url);
     if (url.pathname.startsWith(oauthPrefix + "/")) return this.clientOAuth.handle(request, url, async () => this.publisherSockets(await this.publisherEpoch(),false));
+    if (url.pathname === "/tunnel") return this.upgrade(request);
     if (url.pathname.startsWith("/tunnel/")) return this.clientOAuth.account.accepts(url.pathname.slice(8)) ? this.upgrade(request) : deny();
     if (url.pathname === "/mcp" || url.pathname.startsWith("/mcp/")) {
       if (!await this.clientOAuth.activeAccess(request)) return denyMcp(url);

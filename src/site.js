@@ -270,9 +270,15 @@ export function site(request, url, user, webOwner = null) {
         <p class="eyebrow">MCP ENDPOINT</p>
         ${snippet(endpoint)}
       </article>
+      <section aria-labelledby="rescue-title">
+        <h2 id="rescue-title">一行命令救援模式</h2>
+        <p>无需配置文件，前台运行并自动发现挂载当前系统的可用 Shell，同时展示授权链接、授权码和终端二维码（支持 SSMCP 安卓版扫码授权）。追加 <code>--init</code> 可同时初始化本地配置。</p>
+        ${snippet("ssmcp rescue " + url.host)}
+      </section>
       <section aria-labelledby="device-title">
         <h2 id="device-title">授权新设备</h2>
         ${deviceForm}
+        <p>也可以直接使用 <strong>SSMCP 安卓版</strong> 扫描终端中显示的二维码完成授权。</p>
         <p class="actions"><a href="https://github.com/LIghtJUNction/ssmcp/releases">安装客户端</a><a href="/guide">连接指南</a></p>
       </section>
       <section aria-label="网页账号"><h2>中继账号</h2>
@@ -284,10 +290,15 @@ export function site(request, url, user, webOwner = null) {
         </div>
       </section>`, 200, undefined, "", webOwner);
     case "/guide":
-      return page("使用指南", `<h2>在设备上启动 SSMCP</h2>
-        <p><a href="https://github.com/LIghtJUNction/ssmcp/releases">安装 SSMCP</a>，配置要发布的资源。SSMCP 0.30.7 或后续版本的客户端可将 <code>publisher_name</code> 设置为 <code>\${HOSTNAME}</code>，启动时解析本机主机名；旧版本或需要固定自定义名称时，请设置唯一的设备名。</p>
-        ${snippet("ssmcp --device-code " + user + "@" + url.host)}
-        <p>打开终端中的完整链接，SSMCP 设备码会自动填入。也可以在<a href="/oauth/verify">设备授权</a>页手动输入。</p>
+      return page("使用指南", `<h2>一行命令救援模式（推荐）</h2>
+        <p>无需配置文件，仅需输入中继地址即可在前台启动，自动发现并挂载当前系统的可用 Shell，同时展示授权链接、授权码与二维码（可用 SSMCP 安卓版扫码授权）：</p>
+        ${snippet("ssmcp rescue " + url.host)}
+        <p>如需同时生成本地配置文件，追加 <code>--init</code>：</p>
+        ${snippet("ssmcp rescue " + url.host + " --init")}
+        <h2>在设备上启动 SSMCP</h2>
+        <p><a href="https://github.com/LIghtJUNction/ssmcp/releases">安装 SSMCP</a>，配置要发布的资源。用户名现在为可选项，仅需输入中继地址即可登录；只有在同一服务器同时登录多个用户名时才需要 <code>${escape(user)}@${escape(url.host)}</code>。</p>
+        ${snippet("ssmcp --device-code " + url.host)}
+        <p>打开终端中的完整链接、使用 SSMCP 安卓版扫描终端二维码，或在<a href="/oauth/verify">设备授权</a>页手动输入设备码完成确认。</p>
         <p>首次登录时，点击「复制验证码并打开 GitHub」。如需输入，请粘贴刚复制的 GitHub 验证码。验证后返回本站，核对设备并点击「允许发布」。请保持发布进程运行。</p>
         <h2>连接 MCP 客户端</h2>
         <p>在 ChatGPT 中添加以下地址，选择 OAuth 和动态客户端注册，按提示完成授权。</p>
