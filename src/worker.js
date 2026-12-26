@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { bearer, deny, json, matches, namePattern, now, readLimited, secretPattern, sign, verify } from "./auth.js";
 import { Devices, discovery, publisherPurpose } from "./device.js";
 import { allowMcp, ClientOAuth, denyMcp, metadata, oauthPrefix } from "./client-oauth.js";
-import { Exchange, requestBytes, retryable, transferCodec } from "./http-tunnel.js";
+import { Exchange, evictStaleIdlePeers, requestBytes, retryable, selectNewestIdlePeer, transferCodec } from "./http-tunnel.js";
 import { contextPath } from "./context.js";
 import { admin, adminPath, handleEmailCallback, relayInfo, signedInWebOwner } from "./admin.js";
 import { site } from "./site.js";
@@ -14,6 +14,7 @@ import receiver from "../.wrangler/receiver/ssmcpd.wasm";
 
 const SESSION = "mcp-session-id";
 const MAX_SOCKETS = 128;
+const MAX_PER_PUBLISHER = 32;
 const MAX_REQUESTS = 24;
 const MAX_BODY = 1024 * 1024;
 const OAUTH = new Set(["/oauth/register", "/oauth/device", "/oauth/token", "/oauth/verify"]);
@@ -201,17 +202,18 @@ export class Relay extends DurableObject {
       return new Response(null, { status: 400 });
     }
     const epoch = await this.publisherEpoch();
-    const peers = this.publisherSockets(epoch);
-    const sameName = peers.filter((peer) => peer.name === name);
+    let peers = this.publisherSockets(epoch);
+    let sameName = peers.filter((peer) => peer.name === name);
     if (sameName.some((peer) => peer.session !== session)) {
       return new Response(null, { status: 409, headers: { "x-ssmcp-publisher-error": "name-in-use" } });
     }
-    if (peers.length >= MAX_SOCKETS || sameName.length >= 32) return new Response(null, { status: 503 });
+    ({ peers, sameName } = evictStaleIdlePeers(peers, sameName, MAX_PER_PUBLISHER));
+    if (peers.length >= MAX_SOCKETS || sameName.length >= MAX_PER_PUBLISHER) return new Response(null, { status: 503 });
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server, [name]);
     const stateless = request.headers.get("x-ssmcp-mcp-version") === modern;
     const lz4 = request.headers.get("x-ssmcp-transfer-codec") === "lz4-block-v1";
-    server.serializeAttachment({ name, session, epoch, exp: permit.exp, stateless, lz4, busy: false });
+    server.serializeAttachment({ name, session, epoch, exp: permit.exp, stateless, lz4, busy: false, connectedAt: Date.now() });
     return new Response(null, { status: 101, webSocket: client, headers: requested ? { "x-ssmcp-publisher": name } : {} });
   }
 
@@ -269,9 +271,9 @@ export class Relay extends DurableObject {
     const end = Date.now() + 5000;
     do {
       const peers = this.publisherSockets(epoch);
-      const peer = peers.find(p => p.name === name && !p.busy && (!session || p.session === session));
+      const peer = selectNewestIdlePeer(peers, name, session);
       if (peer) {
-        peer.ws.serializeAttachment({ name, session: peer.session, epoch, exp: peer.exp, stateless: peer.stateless, lz4: peer.lz4, busy: true });
+        peer.ws.serializeAttachment({ name, session: peer.session, epoch, exp: peer.exp, stateless: peer.stateless, lz4: peer.lz4, busy: true, connectedAt: peer.connectedAt ?? 0 });
         return peer;
       }
       if (!session || peers.some(p => p.name === name && p.session !== session)) break;

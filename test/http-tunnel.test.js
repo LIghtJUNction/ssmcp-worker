@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { Exchange, FRAME_SIZE, requestBytes, retryable, transferCodec } from "../src/http-tunnel.js";
+import { Exchange, FRAME_SIZE, evictStaleIdlePeers, requestBytes, retryable, selectNewestIdlePeer, transferCodec } from "../src/http-tunnel.js";
 
 const encode = (text) => new TextEncoder().encode(text);
 const frame = (text) => encode(text).buffer;
@@ -222,4 +222,46 @@ test("only internal transfer GET forwards Range and records response frames", as
   assert.deepEqual(closed, [1000]);
   assert.equal(wire.payload_bytes, encoded.byteLength);
   assert.equal(wire.uncompressed_bytes, raw.byteLength);
+});
+
+test("evictStaleIdlePeers closes oldest idle same-session sockets at limit without evicting busy or other publishers", () => {
+  const closed = [];
+  const makePeer = (id, name, busy, connectedAt) => ({
+    name,
+    session: "s1",
+    busy,
+    connectedAt,
+    ws: { id, close(code, reason) { closed.push([id, code, reason]); } },
+  });
+  const other = makePeer("other-1", "light", false, 1);
+  const sameName = [
+    makePeer("old-legacy", "phk110", false, undefined),
+    makePeer("busy-old", "phk110", true, 10),
+    makePeer("idle-2", "phk110", false, 20),
+    makePeer("idle-3", "phk110", false, 30),
+  ];
+  const all = [other, ...sameName];
+  const result = evictStaleIdlePeers(all, sameName, 4);
+  assert.deepEqual(closed, [["old-legacy", 1001, "stale"]]);
+  assert.equal(result.sameName.length, 3);
+  assert.equal(result.peers.length, 4);
+  assert.equal(result.peers.some((p) => p.ws.id === "other-1"), true);
+
+  // When all same-name sockets are busy, nothing is evicted so 503 backpressure applies.
+  const allBusy = [makePeer("b1", "phk110", true, 1), makePeer("b2", "phk110", true, 2)];
+  const busyResult = evictStaleIdlePeers(allBusy, allBusy, 2);
+  assert.equal(busyResult.evicted.length, 0);
+  assert.equal(busyResult.sameName.length, 2);
+});
+
+test("selectNewestIdlePeer prefers freshest idle socket for the target publisher and session", () => {
+  const peers = [
+    { name: "phk110", session: "s1", busy: false, connectedAt: 100, id: "stale" },
+    { name: "phk110", session: "s1", busy: false, connectedAt: 300, id: "fresh" },
+    { name: "phk110", session: "s1", busy: true, connectedAt: 400, id: "busy-newest" },
+    { name: "light", session: "s2", busy: false, connectedAt: 500, id: "other" },
+  ];
+  assert.equal(selectNewestIdlePeer(peers, "phk110", "s1")?.id, "fresh");
+  assert.equal(selectNewestIdlePeer(peers, "phk110", undefined)?.id, "fresh");
+  assert.equal(selectNewestIdlePeer(peers, "phk110", "s2"), undefined);
 });

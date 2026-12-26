@@ -167,3 +167,32 @@ export class Exchange {
     this.end(new Error(message));
   }
 }
+
+export function evictStaleIdlePeers(peers, sameName, maxPerPublisher = 32) {
+  if (sameName.length < maxPerPublisher) return { peers, sameName, evicted: [] };
+  const need = sameName.length - maxPerPublisher + 1;
+  const evicted = sameName
+    .filter((peer) => !peer.busy)
+    .sort((a, b) => (a.connectedAt ?? 0) - (b.connectedAt ?? 0))
+    .slice(0, need);
+  if (!evicted.length) return { peers, sameName, evicted };
+  const removed = new Set();
+  for (const peer of evicted) {
+    removed.add(peer.ws);
+    try { peer.ws.close(1001, "stale"); } catch { /* already closed */ }
+  }
+  return {
+    peers: peers.filter((peer) => !removed.has(peer.ws)),
+    sameName: sameName.filter((peer) => !removed.has(peer.ws)),
+    evicted,
+  };
+}
+
+export function selectNewestIdlePeer(peers, name, session) {
+  let chosen;
+  for (const peer of peers) {
+    if (peer.name !== name || peer.busy || (session && peer.session !== session)) continue;
+    if (!chosen || (peer.connectedAt ?? 0) >= (chosen.connectedAt ?? 0)) chosen = peer;
+  }
+  return chosen;
+}
