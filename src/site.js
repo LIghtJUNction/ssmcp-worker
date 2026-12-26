@@ -250,6 +250,9 @@ export function page(title, body, status = 200, setCookie, redirect = "", webOwn
   });
 }
 
+const INSTALL_UNIX = "curl -fsSL https://github.com/LIghtJUNction/ssmcp/releases/latest/download/install.sh | sh";
+const INSTALL_WIN = "$f = Join-Path ([IO.Path]::GetTempPath()) 'ssmcp-install.ps1'; Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/LIghtJUNction/ssmcp/releases/latest/download/install.ps1' -OutFile $f; & $f";
+
 export function site(request, url, user, webOwner = null) {
   if (request.method !== "GET" && request.method !== "HEAD") return null;
   const endpoint = url.origin + "/mcp";
@@ -270,6 +273,14 @@ export function site(request, url, user, webOwner = null) {
         <p class="eyebrow">MCP ENDPOINT</p>
         ${snippet(endpoint)}
       </article>
+      <section aria-labelledby="install-title">
+        <h2 id="install-title">一键安装 SSMCP（交互式向导）</h2>
+        <p>首次安装自动引导配置中继服务器地址、自动发现并发布本机 Shell、按需开启 Linux <code>mcpfs</code> 挂载，并输出系统专属用法说明。</p>
+        <p class="eyebrow">Linux / macOS</p>
+        ${snippet(INSTALL_UNIX)}
+        <p class="eyebrow">Windows (PowerShell)</p>
+        ${snippet(INSTALL_WIN)}
+      </section>
       <section aria-labelledby="rescue-title">
         <h2 id="rescue-title">一行命令救援模式</h2>
         <p>无需配置文件，前台运行并自动发现挂载当前系统的可用 Shell，同时展示授权链接、授权码和终端二维码（支持 SSMCP 安卓版扫码授权）。追加 <code>--init</code> 可同时初始化本地配置。</p>
@@ -290,7 +301,13 @@ export function site(request, url, user, webOwner = null) {
         </div>
       </section>`, 200, undefined, "", webOwner);
     case "/guide":
-      return page("使用指南", `<h2>一行命令救援模式（推荐）</h2>
+      return page("使用指南", `<h2>一键安装 SSMCP（推荐）</h2>
+        <p>支持 Linux、macOS 和 Windows。首次运行会交互式询问中继服务器地址、是否发布本机 Shell 以及（Linux 下）是否启用 <code>mcpfs</code> 挂载，并自动校验配置、展示用法说明：</p>
+        <p class="eyebrow">Linux / macOS</p>
+        ${snippet(INSTALL_UNIX)}
+        <p class="eyebrow">Windows (PowerShell)</p>
+        ${snippet(INSTALL_WIN)}
+        <h2>一行命令救援模式（零配置）</h2>
         <p>无需配置文件，仅需输入中继地址即可在前台启动，自动发现并挂载当前系统的可用 Shell，同时展示授权链接、授权码与二维码（可用 SSMCP 安卓版扫码授权）：</p>
         ${snippet("ssmcp rescue " + url.host)}
         <p>如需同时生成本地配置文件，追加 <code>--init</code>：</p>
