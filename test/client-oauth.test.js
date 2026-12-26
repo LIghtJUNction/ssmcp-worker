@@ -7,7 +7,7 @@ import { Devices, discovery, publisherPurpose } from "../src/device.js";
 import { verify } from "../src/auth.js";
 
 const origin = "https://ssmcp.example.com";
-const resource = origin + "/mcp/_hosts/light";
+const resource = origin + "/mcp/_users/me/light";
 const redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
 const env = {
   SSMCP_SIGNING_KEY: "b".repeat(64), SSMCP_USER: "owner",
@@ -17,7 +17,7 @@ const env = {
 test("MCP discovery is scoped to the route and publisher discovery stays separate", async () => {
   const target = new URL(resource);
   const header = denyMcp(target).headers.get("WWW-Authenticate");
-  assert.match(header, /oauth-protected-resource\/mcp\/_hosts\/light/);
+  assert.match(header, /oauth-protected-resource\/mcp\/_users\/me\/light/);
   const hints = await metadata(new URL(header.match(/"([^"]+)"/)[1])).json();
   assert.equal(hints.resource, resource);
   const client = await metadata(new URL("/.well-known/oauth-authorization-server/client-oauth", origin)).json();

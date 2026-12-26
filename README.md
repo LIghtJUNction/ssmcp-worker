@@ -16,9 +16,9 @@
 | --- | --- | --- |
 | 服务器 | `/AGENTS.md` | `/_skills/demo/SKILL.md` |
 | 当前用户 | `/_users/me/AGENTS.md` | `/_users/me/_skills/demo/SKILL.md` |
-| 设备 | `/_hosts/light/AGENTS.md` | `/_hosts/light/_skills/demo/SKILL.md` |
+| 设备 | `/_users/me/light/AGENTS.md` | `/_users/me/light/_skills/demo/SKILL.md` |
 
-先读服务器和当前用户的规则，从 `ls /_hosts` 选择设备后再读设备规则。需要时用 `ls` 查看各层的 `_skills`，按完整路径读取单项技能。旧路径 `/SKILLS.md` 仍可读。设备内置手册位于其 `_skills/ssmcp/SKILL.md`。规则与技能不会扩大挂载权限。
+先读服务器和当前用户的规则，从 `ls /_users/me` 选择设备后再读设备规则。需要时用 `ls` 查看各层的 `_skills`，按完整路径读取单项技能。旧路径 `/SKILLS.md` 仍可读。设备内置手册位于其 `_skills/ssmcp/SKILL.md`。规则与技能不会扩大挂载权限。
 
 编辑内容保存在 Durable Object 的 SQLite 内，按站点、GitHub 所有者、OAuth 应用和连接名隔离。本实例只有一个用户层，所有已授权 MCP 客户端都能读取它。不要写入密钥。单份内容最多 64 KiB，最多保留 128 份自定义内容。保存后下次读取即可生效，版本冲突会返回 409 并显示草稿。清除自定义内容后回到默认值，没有默认值的技能会从目录移除。
 
@@ -109,7 +109,7 @@ ssmcp plugin install p2mcp
 ssmcp plugin enable p2mcp --yes
 ```
 
-预设假定本地 p2mcp 已单独运行在默认的无认证回环 MCP 端点。非默认或带认证的 p2mcp 服务继续使用自己的按主机安装配置。已有挂载冲突须由发布者审核解决。插件启用并由发布端成功重载后，MCP 客户端可按原有权限在 `/_hosts/<设备名>/p2mcp` 等位置发现资源。Worker 管理后台不会替你安装、启用或卸载设备插件，也不会扩大权限。这里说明的是发布端配置机制；不同版本的实际中继兼容性以经过验证的构建为准。
+预设假定本地 p2mcp 已单独运行在默认的无认证回环 MCP 端点。非默认或带认证的 p2mcp 服务继续使用自己的按主机安装配置。已有挂载冲突须由发布者审核解决。插件启用并由发布端成功重载后，MCP 客户端可按原有权限在 `/_users/me/<设备名>/p2mcp` 等位置发现资源。Worker 管理后台不会替你安装、启用或卸载设备插件，也不会扩大权限。这里说明的是发布端配置机制；不同版本的实际中继兼容性以经过验证的构建为准。
 
 ## 3. 连接 MCP 客户端
 
@@ -127,12 +127,12 @@ Worker 始终只服务一个部署时指定的 GitHub 所有者。该所有者�
 在同一个会话中调用 `shell`。第一条列出在线设备，后两条按设备名访问。设备名以实际目录为准。
 
 ```sh
-ls /_hosts
-ls /_hosts/laptop
-ls /_hosts/phone
+ls /_users/me
+ls /_users/me/laptop
+ls /_users/me/phone
 ```
 
-设备离线时，指向它的命令会报错。原有的 `/mcp/_hosts/laptop` 地址仍限于该设备。要从原地址切换到聚合入口，请为 `/mcp` 单独完成 OAuth 授权。
+设备离线时，指向它的命令会报错。原有的 `/mcp/_users/me/laptop` 地址仍限于该设备。要从原地址切换到聚合入口，请为 `/mcp` 单独完成 OAuth 授权。
 
 ### 其他支持静态 Bearer 的 MCP 客户端
 
@@ -144,10 +144,10 @@ ls /_hosts/phone
 secrets="${XDG_CONFIG_HOME:-$HOME/.config}/ssmcp-worker/secrets.env"
 SSMCP_MCP_TOKEN="$(sed -n 's/^SSMCP_MCP_TOKEN=//p' "$secrets")" \
   ssmcp shell --remote "$worker/mcp" \
-    --token-env SSMCP_MCP_TOKEN 'read /_hosts/laptop/hello.txt'
+    --token-env SSMCP_MCP_TOKEN 'read /_users/me/laptop/hello.txt'
 ```
 
-预期输出包含 `hello from SSMCP`。未指定设备的命令使用会话建立时的默认设备，优先选 `default`，其次按设备名字典序选择。访问多台设备时请显式使用 `/_hosts/设备名`。
+预期输出包含 `hello from SSMCP`。未指定设备的命令使用会话建立时的默认设备，优先选 `default`，其次按设备名字典序选择。访问多台设备时请显式使用 `/_users/me/设备名`。
 
 ### 让多个 Agent 协作
 
@@ -165,7 +165,7 @@ ChatGPT 可通过 `_meta["openai/session"]` 识别对话，传统 MCP 会话可�
 
 ### 在设备间复制文件
 
-在账号根目录运行 `transfer /_hosts/light/transfers/a.bin /_hosts/my-phone/transfers/a.bin`。两个路径都要指向已配置的原生挂载。文件名包含空格时使用 `transfer {"source":"/_hosts/light/transfers/a b.bin","destination":"/_hosts/my-phone/transfers/a b.bin","overwrite":false}`。
+在账号根目录运行 `transfer /_users/me/light/transfers/a.bin /_users/me/my-phone/transfers/a.bin`。两个路径都要指向已配置的原生挂载。文件名包含空格时使用 `transfer {"source":"/_users/me/light/transfers/a b.bin","destination":"/_users/me/my-phone/transfers/a b.bin","overwrite":false}`。
 
 两端支持局域网传输时，Worker 通过现有设备连接协调每段最多 8 MiB 的 TLS 直传。设备需在同一私有 IPv4 子网内，接收方需能连到发送方的临时端口。连接中断后，Worker 先向接收方核实已写入的字节数，再按每块最多 1 MiB 转发剩余数据。旧版设备沿用中继传输。
 
@@ -173,7 +173,7 @@ ChatGPT 可通过 `_meta["openai/session"]` 识别对话，传统 MCP 会话可�
 
 ### 接收 ChatGPT 文件
 
-在账号根目录调用 `receive_file`，提供客户端选中的 `file` 和实际可写的 `destination`，例如 `/_hosts/phone/transfers/video.mp4`。客户端要求本地路径时，传入已存在文件的绝对路径。平台会把它转换成临时 HTTPS 文件引用。也可以调用带独立 `file` 参数的 `shell`，将命令写为 `receive_file {"destination":"/_hosts/phone/transfers/video.mp4"}`。
+在账号根目录调用 `receive_file`，提供客户端选中的 `file` 和实际可写的 `destination`，例如 `/_users/me/phone/transfers/video.mp4`。客户端要求本地路径时，传入已存在文件的绝对路径。平台会把它转换成临时 HTTPS 文件引用。也可以调用带独立 `file` 参数的 `shell`，将命令写为 `receive_file {"destination":"/_users/me/phone/transfers/video.mp4"}`。
 
 Worker 返回任务编号后，用 `transfer status ID` 查询进度。`transfer list` 列出当前客户端的任务，`transfer resume ID` 恢复暂停任务，`transfer cancel ID` 取消任务。以状态 `complete` 为完成依据。取消时如果设备已经完成写入，回执会保持 `complete`，文件继续保留。
 
@@ -229,7 +229,7 @@ read /_users/alice@files.example.com/~light/docs/report.txt
   "SSMCP_SHARE_GRANTS": {
     "report": {
       "user": "12345@files.example.com",
-      "path": "/_hosts/light/docs/report.txt",
+      "path": "/_users/me/light/docs/report.txt",
       "permissions": "r--",
       "expires_at": 1798761600
     }

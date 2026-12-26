@@ -106,7 +106,7 @@ function setup(t, bytes = fixture(BLOCK_SIZE + 73), options = {}) {
   const create = (config = options.config) => new Transfers(sql, { config, fetchSource, clock: () => clock, millis: () => clock * 1000 });
   let transfers = create();
   const args = (extra = {}) => ({ file: { download_url: sourceURL, file_id: "opaque/path?private-id" },
-    destination: "/_hosts/phone/transfers/file.bin", expected_size: bytes.length,
+    destination: "/_users/me/phone/transfers/file.bin", expected_size: bytes.length,
     expected_sha256: digest(bytes), ...extra });
   const status = async (id, context = ctx) => {
     const value = await transfers.command("transfer status " + id, context);
@@ -640,8 +640,8 @@ test("fixed Worker segment size applies to new jobs and a resumed job without ch
   assert.deepEqual(f.native.target, f.bytes);
 });
 
-const from = "/_hosts/pc/files/source.bin";
-const to = "/_hosts/phone/transfers/file.bin";
+const from = "/_users/me/pc/files/source.bin";
+const to = "/_users/me/phone/transfers/file.bin";
 const secretOffer = { addr: "192.168.1.4:52221", cert: "Y2VydA==", key: "e".repeat(64),
   additional: ["10.0.0.7:52222"] };
 
@@ -704,7 +704,7 @@ function devicePair(t, bytes, options = {}) {
 
 test("device job uses LAN segments without persisting offers or sending file bytes via Worker", async t => {
   const f = devicePair(t, new Uint8Array(8 * BLOCK_SIZE + 37).fill(59), { path: "/files/猫 猫" });
-  const result = await f.copy("transfer " + JSON.stringify({ source: "/_hosts/pc/files/猫 猫", destination: to }));
+  const result = await f.copy("transfer " + JSON.stringify({ source: "/_users/me/pc/files/猫 猫", destination: to }));
   assert.equal(result.kind, "device_transfer");
   assert.equal(result.status, "complete");
   assert.equal(result.transport, "lan");
@@ -758,7 +758,7 @@ test("old peers, empty files and inaccessible LAN use normal relay transfers", a
 
 test("device job rejects restricted roots, unsafe paths, unexpected ranges and unrecognized fields", async t => {
   const f = devicePair(t, fixture(33), { oldSource: true, corruptRange: true });
-  for (const args of [from + " " + from, "/_hosts/pc/../x " + to, from + " /_users/me/x",
+  for (const args of [from + " " + from, "/_users/me/pc/../x " + to, from + " /_users/me/x",
     JSON.stringify({ source: from, destination: to, addr: secretOffer.addr })]) {
     assert.equal((await f.transfers.command("transfer " + args, f.ctx)).isError, true);
   }

@@ -26,7 +26,7 @@ const env = { ...process.env, XDG_STATE_HOME: join(scratch, "state"), SSMCP_SMOK
 const binary = process.env.SSMCP_BIN || "ssmcp";
 const config = join(scratch, "config.toml");
 const fixture = "cloudflare-ssmcp-" + randomBytes(12).toString("hex");
-const qualified = "/mcp/_hosts/" + publisherName;
+const qualified = "/mcp/_users/me/" + publisherName;
 let publisher;
 
 const request = (path, options) => fetch(origin + path, { ...options, signal: AbortSignal.timeout(8000) });

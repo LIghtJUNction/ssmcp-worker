@@ -18,7 +18,7 @@ const config = (self, other, owner, name, grants = {}) => ({
   SSMCP_USER: name, GITHUB_OWNER_ID: owner, SSMCP_SHARE_AUTHORITY: self, PAIR: shared,
   SSMCP_SHARE_PEERS: JSON.stringify({ [other]: "PAIR" }), SSMCP_SHARE_GRANTS: JSON.stringify(grants),
 });
-const grant = (path, permissions, extra) => ({ path: "/_hosts/light/" + path, user, permissions,
+const grant = (path, permissions, extra) => ({ path: "/_users/me/light/" + path, user, permissions,
   expires_at: now() + 600, ...extra });
 const sender = config(from, to, "125", "bob");
 const receiver = config(to, from, "222", "alice", {

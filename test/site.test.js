@@ -20,8 +20,8 @@ test("personal relay uses the current host and root MCP endpoint", async () => {
   assert.match(guide, /ssmcp rescue relay\.example\.org<\/code>/);
   assert.match(guide, /ssmcp rescue relay\.example\.org --init<\/code>/);
   assert.match(guide, /ssmcp --device-code relay\.example\.org<\/code>/);
-  assert.match(guide, /ls \/_hosts<\/code>/);
-  assert.match(guide, /ls \/_hosts\/DEVICE/);
+  assert.match(guide, /ls \/_users\/me<\/code>/);
+  assert.match(guide, /ls \/_users\/me\/DEVICE/);
 });
 
 test("home links carry only the publisher user code to the verification page", () => {

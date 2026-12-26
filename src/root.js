@@ -246,21 +246,21 @@ export class Root {
         link.session === peer?.session && link.qualified === !!host);
       const mounted = cmd => this.call(state, peer, cmd, !!host, send);
       try {
-        if (host && !peer) result = failure("Device is offline or unavailable. Use ls /_hosts.");
+        if (host && !peer) result = failure("Device is offline or unavailable. Use ls /_users/me.");
         if (!host && !limited) result = await this.federation.shell(command, origin);
         if (!result && !limited) result = await this.guides.handle(command, host, mounted, audience);
         if (!result) {
           if (!host && command.trim() === "help" && !limited) {
             result = { content: [{ type: "text", text: this.accountTools[0].description }] };
           } else if (!peer && root && !limited) result = output({ path: "/", kind: "directory", mode: "0555", entries: [] });
-          else if (!peer) result = failure("Device is offline or unavailable. Use ls /_hosts.");
+          else if (!peer) result = failure("Device is offline or unavailable. Use ls /_users/me.");
           else result = await mounted(command);
           if (!limited && (root || (host && /^ls(?:\s|$)/.test(command)))) {
             result = this.guides.decorate(result, host, audience, this.federation.active(origin));
           }
         }
       } catch {
-        result = failure("Device connection unavailable. Check ls /_hosts before retrying.");
+        result = failure("Device connection unavailable. Check ls /_users/me before retrying.");
       }
       action = next({ result, names: list(peers()) });
     }

@@ -23,7 +23,8 @@ function routeMcp(path) {
   const parts = path.replace(/\/$/, "").split("/").slice(2);
   if (parts.some((part) => !/^[a-zA-Z0-9._~!$-]+$/.test(part) || part === "." || part === "..")) return null;
   let name;
-  if (parts[0] === "_hosts") {
+  if (parts[0] === "_users" && parts[1] === "me" && parts.length >= 3) {
+    parts.shift();
     parts.shift();
     name = parts.shift();
     if (!namePattern.test(name ?? "")) return null;

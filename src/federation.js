@@ -120,12 +120,12 @@ function grants(env, user) {
     if (grant?.user !== user) continue;
     check(namePattern.test(id) && fields(grant, ["user", "path", "permissions", "expires_at", "sha256"]));
     const { path, permissions, expires_at, sha256 } = grant;
-    check(typeof path === "string" && path.startsWith("/_hosts/") &&
+    check(typeof path === "string" && path.startsWith("/_users/me/") &&
       ["r-x", "r--", "rw-", "--x"].includes(permissions) && Number.isSafeInteger(expires_at));
     check(permissions === "--x" ? (typeof sha256 === "string" && /^[a-f0-9]{64}$/.test(sha256)) :
       sha256 === undefined);
     if (expires_at <= now()) continue;
-    const [, , device, ...parts] = path.split("/");
+    const [, , , device, ...parts] = path.split("/");
     check(namePattern.test(device) && parts.length && !parts[0].startsWith("_") &&
       !parts.some(x => !x || x.startsWith(".") || /[\\\p{Cc}]/u.test(x)));
     allowed.push({ device, file: parts.join("/"), directory: permissions === "r-x", sha256, permissions,

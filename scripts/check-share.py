@@ -103,7 +103,7 @@ def main():
 
         # The fixture process exposes /tool as a single file. Replace only the
         # synthetic file with an input-free executable before owner approval.
-        local = "/_hosts/light/tool"
+        local = "/_users/me/light/tool"
         binary = site.root / "test-echo"
         binary.write_bytes(Path("/bin/echo").read_bytes())
         binary.chmod(0o500)

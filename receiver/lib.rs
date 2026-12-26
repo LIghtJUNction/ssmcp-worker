@@ -7,7 +7,7 @@ mod routing;
 #[path = "../.wrangler/receiver/shell_program.rs"]
 mod shell_program;
 
-use routing::{Route, catalog, qualify, route, tool_error};
+use routing::{Route, catalog, qualify, route, tool_error, users_catalog};
 use serde_json::{Value, json};
 use shell_program::{Program, tool_command};
 use std::cell::RefCell;
@@ -15,15 +15,18 @@ use std::cell::RefCell;
 type Result<T, E = Box<dyn std::error::Error + Send + Sync>> = std::result::Result<T, E>;
 const CHUNK_SIZE: usize = 16 * 1024;
 const START: &str = "ssmcp-connect-v1";
-const PUBLISHERS_DIR: &str = "/_hosts";
+const USERS_DIR: &str = "/_users";
+const PUBLISHERS_DIR: &str = "/_users/me";
 const DEFAULT_PUBLISHER: &str = "default";
 fn valid_publisher(name: &str) -> bool {
     name.len() <= 64
         && name != DEFAULT_PUBLISHER
+        && name != "AGENTS.md"
+        && name != "SKILLS.md"
         && name
             .as_bytes()
             .first()
-            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            .is_some_and(|b| b.is_ascii_alphanumeric())
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
@@ -44,7 +47,7 @@ impl Call {
         if data["tool"] == true {
             let mut tool = shell_program::tool();
             tool["description"] = json!(format!(
-                "List online devices with ls /_hosts. Use /_hosts/NAME/path to select one. {}",
+                "List online devices with ls /_users/me. Use /_users/me/NAME/path to select one. {}",
                 tool["description"].as_str().unwrap()
             ));
             tool["description"] = json!(format!(
@@ -92,6 +95,14 @@ impl Call {
                     self.host = Some(host);
                     self.local = command;
                     return Ok(json!({"host":self.host, "command":self.local}));
+                }
+                Route::UsersCatalog => {
+                    let result = users_catalog();
+                    if let Some(program) = &mut self.program {
+                        program.record(&self.command, result)?;
+                    } else {
+                        return Ok(json!({"result":result}));
+                    }
                 }
                 Route::Catalog => {
                     let names = data["names"].as_array().ok_or("missing devices")?;

@@ -29,7 +29,7 @@ export const receiveTool = {
       file: { type: "object", additionalProperties: false, required: ["download_url", "file_id"],
         properties: { download_url: { type: "string" }, file_id: { type: "string" },
           mime_type: { type: "string" }, file_name: { type: "string" } } },
-      destination: { type: "string", description: "Explicit native file path /_hosts/DEVICE/MOUNT/filename." },
+      destination: { type: "string", description: "Explicit native file path /_users/me/DEVICE/MOUNT/filename." },
       expected_size: { type: "integer", minimum: 0, maximum: MAX_FILE_SIZE },
       expected_sha256: { type: "string", pattern: "^[0-9a-fA-F]{64}$" },
       overwrite: { type: "boolean", default: false },
@@ -82,11 +82,11 @@ export function sourceURL(raw) {
 function nativePath(destination) {
   if (typeof destination !== "string" || encoder.encode(destination).length > 4096 || /[\\\x00-\x1f\x7f]/.test(destination)) broken("Invalid native file path");
   const parts = destination.split("/");
-  if (parts.length < 4 || parts[0] || parts[1] !== "_hosts" || !namePattern.test(parts[2]) ||
-      parts.slice(3).some(p => !p || p === "." || p === "..")) {
-    broken("Path must be an explicit file in /_hosts/DEVICE/MOUNT");
+  if (parts.length < 6 || parts[0] || parts[1] !== "_users" || !namePattern.test(parts[2]) ||
+      !namePattern.test(parts[3]) || parts.slice(4).some(p => !p || p === "." || p === "..")) {
+    broken("Path must be an explicit file in /_users/OWNER/DEVICE/MOUNT/FILE");
   }
-  return { device: parts[2], path: "/" + parts.slice(3).join("/") };
+  return { device: parts[3], path: "/" + parts.slice(4).join("/") };
 }
 
 function privateEndpoint(value) {

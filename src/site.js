@@ -322,8 +322,8 @@ export function site(request, url, user, webOwner = null) {
         ${snippet(endpoint)}
         <h2>查看挂载资源</h2>
         <p>用 MCP 客户端的 <code>shell</code> 工具列出在线设备，再查看其中一台的挂载目录。将 <code>DEVICE</code> 换成在线列表中显示的实际设备名。</p>
-        ${snippet("ls /_hosts")}
-        ${snippet("ls /_hosts/DEVICE")}`, 200, undefined, "", webOwner);
+        ${snippet("ls /_users/me")}
+        ${snippet("ls /_users/me/DEVICE")}`, 200, undefined, "", webOwner);
     default:
       return null;
   }

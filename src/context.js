@@ -20,13 +20,13 @@ function index(guides, audience, hosts) {
   return page("指引与技能", `<p><a href="/account/admin">返回中继管理</a></p>
 <p>连接后先读各层的 AGENTS.md。技能按需读取。此中继的所有已授权 MCP 客户端共用这些内容，请勿写入密钥。</p>
 ${section("服务器", "")}${section("当前用户", "/_users/me")}
-${[...hosts].sort().map(host => section("设备 · " + host, "/_hosts/" + host)).join("")}`);
+${[...hosts].sort().map(host => section("设备 · " + host, "/_users/me/" + host)).join("")}`);
 }
 
 function edit(path, skill, current) {
   const custom = current.revision !== "default";
   const note = custom ? "已保存自定义内容" : current.body !== undefined ? "正在使用默认内容" :
-    skill === "ssmcp" && path.startsWith("/_hosts/") ? "正在使用设备内置手册" : "新技能";
+    skill === "ssmcp" && path.startsWith("/_users/me/") ? "正在使用设备内置手册" : "新技能";
   return page(skill || "AGENTS.md", `${back}<p><code>${escape(path)}</code></p>
 <p>${note} · 最多 64 KiB</p>
 <form action="${editor(path)}" method="post">
@@ -39,7 +39,7 @@ ${custom ? '<details><summary>清除自定义内容</summary><p>有默认内容�
 }
 
 function parse(path, hosts) {
-  const match = /^(\/_users\/me|\/_hosts\/([^/]+))?\/(AGENTS\.md|_skills\/([^/]+)\/SKILL\.md)$/.exec(path);
+  const match = /^(\/_users\/me(?:\/([^/]+))?)?\/(AGENTS\.md|_skills\/([^/]+)\/SKILL\.md)$/.exec(path);
   if (!match || (match[2] && !hosts.has(match[2])) || (match[4] && !namePattern.test(match[4]))) return null;
   return { scope: match[1] ?? "", skill: match[4] ?? "" };
 }

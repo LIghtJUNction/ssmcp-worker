@@ -168,7 +168,7 @@ test("modern shell scopes publisher sessions to one program and honors the negot
   assert.deepEqual(publisher.messages, [["initialize", "2025-11-25"], ["notifications/initialized", "2025-06-18"],
     ["tools/call", "2025-06-18"], ["DELETE", "2025-06-18"]]);
   publisher.messages.length = 0;
-  await call("ls /_hosts/phone/bin && stat /_hosts/phone/bin");
+  await call("ls /_users/me/phone/bin && stat /_users/me/phone/bin");
   assert.deepEqual(calls.slice(-2), [["phone", "ls /bin"], ["phone", "stat /bin"]]);
   assert.deepEqual(publisher.messages.map(([method]) => method),
     ["initialize", "notifications/initialized", "tools/call", "tools/call", "DELETE"]);
@@ -182,17 +182,17 @@ test("modern shell scopes publisher sessions to one program and honors the negot
 test("single MCP session follows live device membership, deduplicates channels and preserves paths", async t => {
   const { devices, calls, request, open, shell } = await setup(t);
   await open();
-  assert.deepEqual((await shell("ls /_hosts")).structuredContent.entries, []);
+  assert.deepEqual((await shell("ls /_users/me")).structuredContent.entries, []);
   devices.push({ name: "phone", session: "p" }, { name: "light", session: "l" }, { name: "light", session: "l" });
-  assert.deepEqual((await shell("ls /_hosts/")).structuredContent.entries.map(e => e.name), ["light","phone"]);
-  assert.equal((await shell("ls /_hosts/light")).structuredContent.entries[0].path, "/_hosts/light/bin");
-  assert.equal((await shell('ls {"path":"/_hosts/phone"}')).structuredContent.path, "/_hosts/phone");
-  const ctx = (await shell("cd /_hosts/phone/bin")).structuredContent.context;
+  assert.deepEqual((await shell("ls /_users/me/")).structuredContent.entries.map(e => e.name), ["light","phone"]);
+  assert.equal((await shell("ls /_users/me/light")).structuredContent.entries[0].path, "/_users/me/light/bin");
+  assert.equal((await shell('ls {"path":"/_users/me/phone"}')).structuredContent.path, "/_users/me/phone");
+  const ctx = (await shell("cd /_users/me/phone/bin")).structuredContent.context;
   assert.equal(ctx, "phone:" + "a".repeat(32));
   await shell("resume " + ctx + " ls");
   assert.deepEqual(calls.at(-1), ["phone", "resume " + "a".repeat(32) + " ls"]);
   devices.shift();
-  assert.equal((await shell("ls /_hosts/phone")).isError, true);
+  assert.equal((await shell("ls /_users/me/phone")).isError, true);
   assert.equal(calls.length, 4);
   assert.equal((await request("ping", {}, 5, "B")).status, 404);
   assert.equal((await request(null)).status, 200);
@@ -203,16 +203,16 @@ test("ssmcpd parser handles lists, interpreters and context changes on the selec
   const { devices, calls, open, shell } = await setup(t);
   devices.push({ name: "phone", session: "p" }, { name: "light", session: "l" });
   await open();
-  assert.equal((await shell("ls /")).structuredContent.entries.at(-1).path, "/_hosts");
-  await shell("ls /_hosts/light && stat /_hosts/phone/bin");
+  assert.equal((await shell("ls /")).structuredContent.entries.at(-1).path, "/_users");
+  await shell("ls /_users/me/light && stat /_users/me/phone/bin");
   assert.deepEqual(calls.slice(-2), [["light","ls /"],["phone","stat /bin"]]);
   const script = "echo 'hello; world' | cat\n";
-  await shell(script, { interpreter: "/_hosts/phone/bin/sh" });
+  await shell(script, { interpreter: "/_users/me/phone/bin/sh" });
   assert.equal(calls.at(-1)[0], "phone");
   assert.deepEqual(JSON.parse(calls.at(-1)[1].slice(5)), { path:"/bin/sh", args:{ args:["-c",script] } });
   await shell("chroot /bin");
-  await shell("ls /_hosts/phone");
-  assert.deepEqual(calls.at(-1), ["light","ls /_hosts/phone"]);
+  await shell("ls /_users/me/phone");
+  assert.deepEqual(calls.at(-1), ["light","ls /_users/me/phone"]);
 });
 
 test("server and private user guides are read-only and available without devices", async t => {
@@ -225,7 +225,7 @@ test("server and private user guides are read-only and available without devices
   assert.match(tool.description, /\/AGENTS\.md/);
   assert.doesNotMatch(tool.description, /personal|my notes/);
   const root = (await shell("ls /")).structuredContent.entries;
-  assert.deepEqual(root.map(node => node.path), ["/AGENTS.md", "/_skills", "/_users", "/_hosts"]);
+  assert.deepEqual(root.map(node => node.path), ["/AGENTS.md", "/_skills", "/_users"]);
   assert.equal(root[0].size, 7);
   assert.equal((await shell("stat /AGENTS.md")).structuredContent.mode, "0444");
   assert.equal((await shell("read /SKILLS.md")).structuredContent.text, "A世界");
@@ -240,7 +240,7 @@ test("server and private user guides are read-only and available without devices
   assert.equal((await shell("read /_skills/notes/SKILL.md")).structuredContent.text, "server notes");
   assert.equal((await shell("read /_users/me/_skills/other/SKILL.md")).structuredContent.text, "my notes");
   assert.equal((await shell("read /_skills/other/SKILL.md")).isError, true);
-  assert.equal((await shell("read /_hosts/phone/AGENTS.md")).isError, true);
+  assert.equal((await shell("read /_users/me/phone/AGENTS.md")).isError, true);
   assert.deepEqual(calls, []);
 });
 
@@ -251,28 +251,28 @@ test("device guides preserve mounts and fetch the publisher manual only on deman
   });
   devices.push({ name: "light", session: "a" }, { name: "phone", session: "b" });
   await open();
-  const ls = (await shell("ls /_hosts/light")).structuredContent.entries;
-  assert.deepEqual(ls.map(e => e.path), ["/_hosts/light/bin", "/_hosts/light/AGENTS.md", "/_hosts/light/_skills"]);
+  const ls = (await shell("ls /_users/me/light")).structuredContent.entries;
+  assert.deepEqual(ls.map(e => e.path), ["/_users/me/light/bin", "/_users/me/light/AGENTS.md", "/_users/me/light/_skills"]);
   calls.length = 0;
-  assert.equal((await shell("read /_hosts/light/AGENTS.md")).structuredContent.text, "host guide");
-  assert.equal((await shell("read /_hosts/light/SKILLS.md")).structuredContent.text, "host guide");
-  assert.equal((await shell("read /_hosts/phone/AGENTS.md")).structuredContent.text, "");
-  assert.equal((await shell("read /_hosts/offline/AGENTS.md")).isError, true);
-  assert.equal((await shell("stat /_hosts/light/_skills/build/SKILL.md")).structuredContent.mode, "0444");
-  assert.deepEqual((await shell("ls /_hosts/light/_skills")).structuredContent.entries.map(e => e.name), ["build", "ssmcp"]);
-  assert.equal((await shell("read /_hosts/light/_skills/build/SKILL.md")).structuredContent.text, "use cargo");
-  assert.equal((await shell("read /_hosts/phone/_skills/build/SKILL.md")).isError, true);
+  assert.equal((await shell("read /_users/me/light/AGENTS.md")).structuredContent.text, "host guide");
+  assert.equal((await shell("read /_users/me/light/SKILLS.md")).structuredContent.text, "host guide");
+  assert.equal((await shell("read /_users/me/phone/AGENTS.md")).structuredContent.text, "");
+  assert.equal((await shell("read /_users/me/offline/AGENTS.md")).isError, true);
+  assert.equal((await shell("stat /_users/me/light/_skills/build/SKILL.md")).structuredContent.mode, "0444");
+  assert.deepEqual((await shell("ls /_users/me/light/_skills")).structuredContent.entries.map(e => e.name), ["build", "ssmcp"]);
+  assert.equal((await shell("read /_users/me/light/_skills/build/SKILL.md")).structuredContent.text, "use cargo");
+  assert.equal((await shell("read /_users/me/phone/_skills/build/SKILL.md")).isError, true);
   for (const command of ['write {"path":"/AGENTS.md","text":"none"}', "exec /_skills/build/SKILL.md",
-    "create /_users/me/AGENTS.md", "edit /_hosts/light/SKILLS.md", "exec /_hosts/phone/_skills/ssmcp/SKILL.md"]) {
+    "create /_users/me/AGENTS.md", "edit /_users/me/light/SKILLS.md", "exec /_users/me/phone/_skills/ssmcp/SKILL.md"]) {
     assert.equal((await shell(command)).isError, true);
   }
   assert.deepEqual(calls, []);
-  const manual = await shell("read /_hosts/light/_skills/ssmcp/SKILL.md");
-  assert.equal(manual.structuredContent.path, "/_hosts/light/_skills/ssmcp/SKILL.md");
+  const manual = await shell("read /_users/me/light/_skills/ssmcp/SKILL.md");
+  assert.equal(manual.structuredContent.path, "/_users/me/light/_skills/ssmcp/SKILL.md");
   assert.equal(manual.structuredContent.text, "manual");
   assert.deepEqual(calls, [["light", 'read {"path":"/SKILLS.md"}']]);
-  await shell("chroot /_hosts/light/bin");
-  await shell("read /_hosts/light/AGENTS.md");
+  await shell("chroot /_users/me/light/bin");
+  await shell("read /_users/me/light/AGENTS.md");
   assert.deepEqual(calls.at(-1), ["light", "read /AGENTS.md"]);
   await shell("chroot /bin");
   await shell("read /_users/me/AGENTS.md");
@@ -284,7 +284,7 @@ test("malformed guide settings do not prevent authorized mounted operations", as
   devices.push({ name: "light", session: "a" });
   await open();
   assert.match((await shell("read /AGENTS.md")).structuredContent.text, /settings are invalid/);
-  await shell("ls /_hosts/light/bin");
+  await shell("ls /_users/me/light/bin");
   assert.deepEqual(calls, [["light", "ls /bin"]]);
 });
 
@@ -328,7 +328,7 @@ test("modern publishers can serve an ordinary call in a single exchange", async 
   const { modern, publisher, devices, calls } = await setup(t);
   devices.push({ name: "light", session: "l", stateless: true });
   const call = command => modern("tools/call", { name: "shell", arguments: { command } });
-  const { result } = await (await call("stat /_hosts/light/bin")).json();
+  const { result } = await (await call("stat /_users/me/light/bin")).json();
   assert.equal(result.content[0].text, "ok");
   assert.deepEqual(publisher.messages, [["tools/call", "2026-07-28"]]);
   publisher.messages.length = 0;
@@ -342,7 +342,7 @@ test("modern publishers can serve an ordinary call in a single exchange", async 
 test("terminal requests get only lines, without changing subsequent listing calls", async t => {
   const { modern, devices, request, open, shell } = await setup(t);
   devices.push({ name: "light", session: "1" }, { name: "phone", session: "2" });
-  const params = { name: "shell", arguments: { command: "ls /_hosts" }, _meta: { "ssmcp.dev/terminal": "text" } };
+  const params = { name: "shell", arguments: { command: "ls /_users/me" }, _meta: { "ssmcp.dev/terminal": "text" } };
   const check = result => {
     assert.equal(result.structuredContent, undefined);
     assert.deepEqual(result.content, [{ type: "text", text: "light/\nphone/" }]);
@@ -352,7 +352,7 @@ test("terminal requests get only lines, without changing subsequent listing call
   check(modernReply.result);
   await open();
   check((await (await request("tools/call", params, 3)).json()).result);
-  assert.deepEqual((await shell("ls /_hosts")).structuredContent.entries.map(e => e.name), ["light", "phone"]);
+  assert.deepEqual((await shell("ls /_users/me")).structuredContent.entries.map(e => e.name), ["light", "phone"]);
 });
 
 test("terminal preserves raw streams, errors and arbitrary JSON", () => {
@@ -393,7 +393,7 @@ test("file receiver discovery and dispatch work in both MCP versions and respect
   assert.deepEqual(catalog.map(t => t.name), ["shell", "receive_file"]);
   assert.deepEqual(catalog[1]._meta["openai/fileParams"], ["file"]);
   const args = { file: { download_url: "https://files.example/file?private=1", file_id: "file_test" },
-    destination: "/_hosts/light/files/item.bin" };
+    destination: "/_users/me/light/files/item.bin" };
   const direct = { name: "receive_file", arguments: args };
   const stateless = (await (await modern("tools/call", direct)).json()).result;
   assert.equal(stateless.resultType, "complete");
@@ -426,16 +426,16 @@ test("file expansion stays at the root and never reaches the filesystem router",
     },
   };
   const file = { download_url: "https://files.example/file?private=1", file_id: "file_test" };
-  assert.equal((await shell('receive_file {"destination":"/_hosts/light/files/a"}', { file })).content[0].text, "queued");
+  assert.equal((await shell('receive_file {"destination":"/_users/me/light/files/a"}', { file })).content[0].text, "queued");
   assert.deepEqual(received[0].file, file);
-  assert.equal((await shell("echo hi", { file, interpreter: "/_hosts/light/bash" })).isError, true);
+  assert.equal((await shell("echo hi", { file, interpreter: "/_users/me/light/bash" })).isError, true);
   assert.deepEqual(calls, []);
 });
 
 test("legacy agents register on ordinary calls and deliver only through their own next result", async t => {
   const { root, open, request, shell } = await setup(t);
   await open();
-  await shell("ls /_hosts");
+  await shell("ls /_users/me");
   await open();
   const first = (await shell("agent list")).structuredContent;
   assert.equal(first.agents.length, 2);
@@ -512,7 +512,7 @@ test("stateless inbox identities are private, account scoped and distinct from c
   assert.equal((await invoke(send, { epoch: "B", agent_id: id })).isError, true);
   assert.equal((await invoke(send, { principal: "client2", agent_id: id })).structuredContent.queued, true);
   assert.equal((await invoke("agent inbox", { meta: { "openai/session": id } })).structuredContent.agent_inbox.messages.length, 0);
-  const project = () => invoke("ls /_hosts", { agent_id: id, meta: { "ssmcp.dev/terminal": "text" } });
+  const project = () => invoke("ls /_users/me", { agent_id: id, meta: { "ssmcp.dev/terminal": "text" } });
   const replies = await Promise.all([project(), project()]);
   assert.deepEqual(replies.map(r => r.content.length).sort(), [1, 2]);
   const reply = replies.find(r => r.content.length === 2);
@@ -533,7 +533,7 @@ test("bounded FIFO batches, self-send, malformed messages and expiry", async t =
   assert.equal((await shell("agent inbox")).structuredContent.agent_inbox.messages[0].text, "self");
   for (const body of ["", "  ", "汉".repeat(1366), "\0", 42]) assert.equal((await send(body)).isError, true);
   assert.equal((await send("valid", { from: to })).isError, true);
-  assert.equal((await shell("agent list && ls /_hosts")).isError, true);
+  assert.equal((await shell("agent list && ls /_users/me")).isError, true);
   assert.equal((await shell("agent name " + JSON.stringify({ name: "alice\nadmin" }))).isError, true);
   assert.equal((await shell('agent name {"name":"' + "汉".repeat(22) + '"}')).isError, true);
   const sender = "private-sender-abcdefghijkl";
@@ -543,7 +543,7 @@ test("bounded FIFO batches, self-send, malformed messages and expiry", async t =
   const batch = (await shell("agent inbox")).structuredContent.agent_inbox;
   assert.deepEqual(batch.messages.map(m => m.text), ["0","1","2","3","4","5","6","7"]);
   assert.equal(batch.remaining, 56);
-  const normal = await shell("ls /_hosts");
+  const normal = await shell("ls /_users/me");
   assert.deepEqual(normal.structuredContent.entries, []);
   assert.equal(JSON.parse(normal.content[1].text).agent_inbox.messages[0].text, "8");
   root.sql.exec("UPDATE agent_mailboxes SET expires=0 WHERE address=?", to);

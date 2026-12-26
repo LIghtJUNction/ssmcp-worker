@@ -1,7 +1,7 @@
 import { namePattern, nonce } from "./auth.js";
 
-export const instructions = "Read /AGENTS.md and /_users/me/AGENTS.md first. Use ls /_hosts to list devices. Read /_hosts/NAME/AGENTS.md before working on a device. Load relevant _skills/NAME/SKILL.md files only as needed.";
-const defaults = "Read the current user's /_users/me/AGENTS.md and the selected device's /_hosts/NAME/AGENTS.md. " +
+export const instructions = "Read /AGENTS.md and /_users/me/AGENTS.md first. Use ls /_users/me to list devices. Read /_users/me/NAME/AGENTS.md before working on a device. Load relevant _skills/NAME/SKILL.md files only as needed.";
+const defaults = "Read the current user's /_users/me/AGENTS.md and the selected device's /_users/me/NAME/AGENTS.md. " +
   "Use only authorized mounts. Look under _skills at each level for task-specific guides.\n";
 const encoder = new TextEncoder();
 const file = (path, size) => ({ path, name: path.split("/").at(-1), kind: "file", mode: "0444", size });
@@ -78,20 +78,20 @@ export class AgentFiles {
   layer(scope) {
     if (!scope) return this.server;
     if (scope === "/_users/me") return this.user;
-    return this.devices.get(scope.slice("/_hosts/".length)) ?? this.fallback;
+    return this.devices.get(scope.slice("/_users/me/".length)) ?? this.fallback;
   }
 
   devicesFor(audience) {
     const names = new Set(this.devices.keys());
     for (const row of this.sql.exec("SELECT DISTINCT scope FROM relay_guides WHERE audience=?", audience).toArray()) {
-      if (row.scope.startsWith("/_hosts/")) names.add(row.scope.slice("/_hosts/".length));
+      if (row.scope.startsWith("/_users/me/")) names.add(row.scope.slice("/_users/me/".length));
     }
     return names;
   }
 
   skills(audience, scope) {
     const names = new Set(this.layer(scope).files.keys());
-    if (scope.startsWith("/_hosts/")) names.add("ssmcp");
+    if (scope.startsWith("/_users/me/")) names.add("ssmcp");
     for (const row of this.sql.exec(
       "SELECT skill FROM relay_guides WHERE audience=? AND scope=? AND skill!=''", audience, scope).toArray()) {
       names.add(row.skill);
@@ -134,8 +134,8 @@ export class AgentFiles {
   decorate(result, host, audience, federation = false) {
     const data = result.structuredContent;
     if (result.isError || data?.path !== "/" || !Array.isArray(data.entries)) return result;
-    const additions = this.entries(audience, host ? "/_hosts/" + host : "", "");
-    if (!host) additions.push(dir("/_users"), dir("/_hosts"));
+    const additions = this.entries(audience, host ? "/_users/me/" + host : "", "");
+    if (!host) additions.push(dir("/_users"));
     if (!host && federation) additions.push(dir("/_shared"));
     const reserved = new Set(["/SKILLS.md", ...additions.map(node => node.path)]);
     return output({ ...data, entries: data.entries.filter(node => !reserved.has(node.path)).concat(additions) });
@@ -159,7 +159,7 @@ export class AgentFiles {
     const prefix = users ? "/_users/me" : "";
     if (users && path === prefix) return folder(this.entries(audience, prefix, prefix));
     if (users && !path.startsWith(prefix + "/")) return error("Unknown relay guide.");
-    const scope = host ? "/_hosts/" + host : prefix;
+    const scope = host ? "/_users/me/" + host : prefix;
     const local = path.slice(prefix.length);
     const content = body => {
       if (verb === "read") return read(path, body, args);

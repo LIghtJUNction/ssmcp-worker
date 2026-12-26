@@ -56,12 +56,12 @@ test("only the local owner can edit, reset and add three layers of MCP context",
   const form = { action: "save", body: "new", revision: "default" };
   assert.equal((await visit(path("/AGENTS.md"), "", form)).status, 403);
   assert.equal((await visit(path("/AGENTS.md"), owner, form, "https://other.example")).status, 403);
-  assert.equal((await visit(path("/_hosts/unknown/AGENTS.md"), owner, form)).status, 404);
+  assert.equal((await visit(path("/_users/me/unknown/AGENTS.md"), owner, form)).status, 404);
   assert.equal((await visit(path("/_users/other/AGENTS.md"), owner, form)).status, 404);
   assert.equal((await visit(path("/_users/me/AGENTS.md"), owner, { ...form, body: "汉".repeat(22000) })).status, 413);
   const create = await visit(contextPath + "?scope=/_users/me&skill=demo", owner);
   assert.equal(create.headers.get("Location"), path("/_users/me/_skills/demo/SKILL.md"));
-  for (const scope of ["", "/_users/me", "/_hosts/light"]) {
+  for (const scope of ["", "/_users/me", "/_users/me/light"]) {
     for (const file of ["/AGENTS.md", "/_skills/demo/SKILL.md"]) {
       const target = scope + file;
       const body = "guide " + target;
@@ -74,7 +74,7 @@ test("only the local owner can edit, reset and add three layers of MCP context",
   devices.env.GITHUB_OWNER_ID = "73";
   assert.equal((await visit(contextPath, owner)).status, 401);
   assert.equal((await shell("read /_users/me/AGENTS.md")).structuredContent.text, "personal default");
-  assert.equal((await shell("read /_hosts/light/_skills/demo/SKILL.md")).isError, true);
+  assert.equal((await shell("read /_users/me/light/_skills/demo/SKILL.md")).isError, true);
 });
 
 test("stale edits preserve drafts, clearing overrides restores defaults or removes custom skills", async t => {
