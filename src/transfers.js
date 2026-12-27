@@ -7,6 +7,7 @@ const LAN_SEGMENT = 8 * 1024 * 1024;
 const MIN_BLOCK_SIZE = 128 * 1024;
 const emptyLeg = () => ({ payload_bytes: 0, uncompressed_bytes: 0, compressed_blocks: 0 });
 const TTL = 900;
+const DEFAULT_INLINE_WAIT_MS = 3000;
 const endpoint = "/_/transfer";
 const empty = new Uint8Array();
 const encoder = new TextEncoder();
@@ -154,9 +155,10 @@ export function transferConfig(config = {}) {
 export class Transfers {
   running = new Map();
 
-  constructor(sql, { config, fetchSource = publicFetch, clock = now, millis = () => performance.now() } = {}) {
+  constructor(sql, { config, fetchSource = publicFetch, clock = now, millis = () => performance.now(), inlineWaitMs = DEFAULT_INLINE_WAIT_MS } = {}) {
     this.config = transferConfig(config);
     this.millis = millis;
+    this.inlineWaitMs = inlineWaitMs;
     this.sql = sql;
     this.fetchSource = fetchSource;
     this.clock = clock;
@@ -196,7 +198,7 @@ export class Transfers {
 
   async receive(args, ctx) { return this.create(args, ctx, false); }
 
-  create(args, ctx, copy) {
+  async create(args, ctx, copy) {
     try {
       if (!ctx?.owner || ctx.restricted) broken("receive_file requires the authenticated account root MCP endpoint");
       if (!this.config) broken("Invalid SSMCP_TRANSFER configuration");
@@ -218,9 +220,9 @@ export class Transfers {
         offset: 0, received: 0, verified: false, error: null, upload: null,
         segment: this.config.segment_bytes, wire: emptyLeg() };
       this.save(job);
-      const receipt = output(this.view(job));
-      this.start(job, ctx);
-      return receipt;
+      const run = this.start(job, ctx);
+      await this.waitInline(run);
+      return output(this.view(job));
     } catch (error) { return fail(error instanceof TransferError ? error.message : "Could not create file receive job"); }
   }
 
@@ -265,7 +267,8 @@ export class Transfers {
         job.status = "preparing";
         job.error = null;
         this.save(job);
-        this.start(job, ctx);
+        const run = this.start(job, ctx);
+        await this.waitInline(run);
         return output(this.view(job));
       }
       const run = this.running.get(job.id);
@@ -307,6 +310,20 @@ export class Transfers {
       this.running.delete(job.id);
     });
     ctx.waitUntil(run.promise);
+    return run;
+  }
+
+  async waitInline(run) {
+    if (!run?.promise || !(this.inlineWaitMs > 0)) return;
+    let timer;
+    try {
+      await Promise.race([
+        run.promise,
+        new Promise(resolve => { timer = setTimeout(resolve, this.inlineWaitMs); }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   checkpoint(job, run) {
@@ -329,14 +346,24 @@ export class Transfers {
       method === "PUT" || method === "GET" ? job.wire : undefined); }
     catch { broken("Device transfer connection unavailable", true); }
     if (!response.ok) {
-      await response.body?.cancel();
+      const detail = await this.errorDetail(response);
       if (response.status === 409 && method === "HEAD") throw new BusyError("Transfer still writing; resume to check its offset", true);
-      if (response.status === 409) broken("File changed, transfer busy or overwrite not allowed", method === "PUT");
+      if (response.status === 409) broken(detail ? "File changed, transfer busy or overwrite not allowed: " + detail : "File changed, transfer busy or overwrite not allowed", method === "PUT");
       if ([404, 410].includes(response.status)) broken("Device transfer expired or publisher restarted");
-      if ([401, 403].includes(response.status)) throw new PermissionError("Transfer authorization or file permission denied");
-      broken("Device transfer returned HTTP " + response.status, response.status >= 500 || response.status === 429);
+      if ([401, 403].includes(response.status)) throw new PermissionError(detail ? "Transfer authorization or file permission denied: " + detail : "Transfer authorization or file permission denied");
+      broken("Device transfer returned HTTP " + response.status + (detail ? ": " + detail : ""), response.status >= 500 || response.status === 429);
     }
     return response;
+  }
+
+  async errorDetail(response) {
+    try {
+      const bytes = await readLimited(response, 4096);
+      if (!bytes?.length) return "";
+      const parsed = JSON.parse(new TextDecoder().decode(bytes));
+      const text = typeof parsed?.error === "string" ? parsed.error : parsed?.content?.[0]?.text;
+      return typeof text === "string" ? text.trim().slice(0, 512) : "";
+    } catch { return ""; }
   }
 
   async data(response) {

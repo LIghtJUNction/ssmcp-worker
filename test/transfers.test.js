@@ -577,7 +577,9 @@ test("only file PUTs update tunnel counters, including an interrupted attempt ac
   const paused = await f.status(first.id);
   assert.equal(paused.status, "paused");
   const zero = { payload_bytes: 0, uncompressed_bytes: 0, compressed_blocks: 0 };
-  assert.deepEqual(first.wire, { source: zero, destination: zero });
+  assert.equal(first.status, "paused");
+  assert.deepEqual(first.wire.source, zero);
+  assert.equal(first.wire.destination.payload_bytes, 107);
   assert.deepEqual(paused.wire.source, zero);
   assert.deepEqual(f.native.puts, [97]);
   assert.equal(paused.wire.destination.payload_bytes, 107);
@@ -860,4 +862,31 @@ test("device relay resolves a lost PUT receipt before sending only its suffix", 
   assert.deepEqual(f.ranges, [[0, 776]]);
   assert.equal(result.lan_bytes, 0);
   assert.deepEqual(f.native.target, f.bytes);
+});
+
+test("device transfer completes inline in a single call for fast files", async t => {
+  const f = devicePair(t, fixture(4096));
+  const reply = await f.transfers.command("transfer " + from + " " + to, f.ctx);
+  assert.equal(reply.isError, undefined, JSON.stringify(reply));
+  const result = reply.structuredContent;
+  assert.equal(result.status, "complete");
+  assert.equal(result.offset, 4096);
+  assert.equal(result.sha256, digest(f.bytes));
+  assert.deepEqual(f.native.target, f.bytes);
+});
+
+test("device transfer surfaces JSON error detail from HTTP 400 responses", async t => {
+  const f = devicePair(t, fixture(128));
+  const origSend = f.ctx.send;
+  f.ctx.send = async (peer, method, path, body, headers, signal, wire) => {
+    if (peer.name === "phone" && method === "POST") {
+      return json({ error: "destination mount is read-only" }, 400);
+    }
+    return origSend(peer, method, path, body, headers, signal, wire);
+  };
+  const reply = await f.transfers.command("transfer " + from + " " + to, f.ctx);
+  assert.equal(reply.isError, undefined, JSON.stringify(reply));
+  const result = reply.structuredContent;
+  assert.equal(result.status, "failed");
+  assert.match(result.error, /Device transfer returned HTTP 400: destination mount is read-only/);
 });
