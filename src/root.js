@@ -259,8 +259,12 @@ export class Root {
             result = this.guides.decorate(result, host, audience, this.federation.active(origin));
           }
         }
-      } catch {
-        result = failure("Device connection unavailable. Check ls /_users/me before retrying.");
+      } catch (error) {
+        const message = typeof error?.message === "string" ? error.message : "";
+        const detail = /^(?:publisher HTTP \d{3}|invalid device reply|unexpected device result|invalid publisher session|device not ready)$/.test(message)
+          ? ` (${message})`
+          : "";
+        result = failure(`Device connection unavailable${detail}. Check ls /_users/me before retrying.`);
       }
       action = next({ result, names: list(peers()) });
     }
