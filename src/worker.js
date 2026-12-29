@@ -277,7 +277,7 @@ export class Relay extends DurableObject {
         peer.ws.serializeAttachment({ name, session: peer.session, epoch, exp: peer.exp, stateless: peer.stateless, lz4: peer.lz4, busy: true, connectedAt: peer.connectedAt ?? 0 });
         return peer;
       }
-      if (!session || peers.some(p => p.name === name && p.session !== session)) break;
+      if (session ? peers.some(p => p.name === name && p.session !== session) : !peers.some(p => p.name === name)) break;
       await new Promise(resolve => setTimeout(resolve, 100));
     } while (Date.now() < end);
   }
@@ -289,19 +289,29 @@ export class Relay extends DurableObject {
       const exchange = new Exchange(ws, request, () => this.exchanges.delete(ws), codec);
       this.exchanges.set(ws, exchange);
       const reply = await exchange.send(chunks, destination);
-      return { response: new Response(reply.body, reply), disconnected: !exchange.headersReceived && reply.status === 502 };
+      return {
+        response: new Response(reply.body, reply),
+        disconnected: !exchange.headersReceived && reply.status === 502,
+        unsent: !exchange.sent,
+      };
     };
-    const { response, disconnected } = await send(peer);
-    if (disconnected && !request.signal.aborted && retryable(request.method, path, body)) {
-      const next = await this.available(peer.epoch, peer.name, peer.session);
-      if (next) {
-        const retry = (await send(next)).response;
-        // A lost close acknowledgement may mean the same session is already gone.
-        if (request.method === "DELETE" && session && retry.status === 404) return new Response(null, { status: 204 });
-        return retry;
+    const canRetryOnDisconnect = retryable(request.method, path, body);
+    let current = peer;
+    let retriedAfterSend = false;
+    for (let attempt = 0; ; attempt++) {
+      const { response, disconnected, unsent } = await send(current);
+      // A lost close acknowledgement may mean the same session is already gone.
+      if (retriedAfterSend && request.method === "DELETE" && session && response.status === 404) {
+        return new Response(null, { status: 204 });
       }
+      if (attempt >= 3 || request.signal.aborted || !disconnected || (!unsent && !canRetryOnDisconnect)) {
+        return response;
+      }
+      if (!unsent) retriedAfterSend = true;
+      const next = await this.available(current.epoch, current.name, current.session);
+      if (!next) return response;
+      current = next;
     }
-    return response;
   }
 
   webSocketMessage(ws, message) {

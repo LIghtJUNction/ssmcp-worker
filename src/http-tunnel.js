@@ -115,6 +115,7 @@ export class Exchange {
     const destination = this.request.method === "PUT" ? leg : undefined;
     try {
       this.socket.send(this.codec ? "ssmcp-connect-lz4-v1" : "ssmcp-connect-v1");
+      this.sent = true;
       const size = this.codec ? FRAME_SIZE - 1 : FRAME_SIZE;
       for (const chunk of chunks) {
         for (let i = 0; i < chunk.length; i += size) {

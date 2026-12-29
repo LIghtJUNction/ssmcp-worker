@@ -265,3 +265,27 @@ test("selectNewestIdlePeer prefers freshest idle socket for the target publisher
   assert.equal(selectNewestIdlePeer(peers, "phk110", undefined)?.id, "fresh");
   assert.equal(selectNewestIdlePeer(peers, "phk110", "s2"), undefined);
 });
+
+test("Exchange records sent only after the start frame succeeds", async () => {
+  const failingSocket = {
+    send() { throw new Error("socket already closed"); },
+    close() {},
+  };
+  const failed = new Exchange(failingSocket, new Request("https://worker.example/mcp", { method: "POST" }), () => {});
+  const failedReply = await failed.send([encode("POST /_/fs HTTP/1.1\r\n\r\n")]);
+  assert.equal(failedReply.status, 502);
+  assert.equal(failed.sent, undefined);
+
+  let sentFrames = 0;
+  const partialSocket = {
+    send() {
+      sentFrames++;
+      if (sentFrames === 2) throw new Error("mid-send reset");
+    },
+    close() {},
+  };
+  const partial = new Exchange(partialSocket, new Request("https://worker.example/mcp", { method: "POST" }), () => {});
+  const partialReply = await partial.send([encode("POST /_/fs HTTP/1.1\r\n\r\n")]);
+  assert.equal(partialReply.status, 502);
+  assert.equal(partial.sent, true);
+});
