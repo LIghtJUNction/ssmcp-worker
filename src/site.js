@@ -56,6 +56,14 @@ a, button, summary { touch-action: manipulation; }
 .masthead nav { display: flex; flex-wrap: wrap; gap: 0 clamp(.95rem, 3vw, 1.7rem); }
 .masthead nav a { padding-block: .35rem; color: var(--muted); font-size: .84rem; text-decoration: none; white-space: nowrap; }
 .masthead nav a:hover, .masthead nav :focus-visible { color: var(--ink); text-decoration: underline; }
+.masthead nav a.nav-device { display: inline-flex; align-items: center; padding: .2rem .75rem; border: 1.5px solid var(--ink); border-radius: 999px; color: var(--ink); font-weight: 600; }
+.masthead nav a.nav-device:hover, .masthead nav a.nav-device:focus-visible { background: var(--ink); color: var(--page); text-decoration: none; }
+.device-hero { margin-top: 1.65rem; padding: 1.15rem 1.25rem; border: 1.5px solid var(--ink); border-radius: .45rem; background: var(--code); }
+.device-hero-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.device-hero h2 { margin: 0; font-size: 1.2rem; }
+.device-hero .entry { max-width: 100%; margin-top: .55rem; }
+.device-hero button[type=submit] { background: var(--ink); color: var(--page); border-color: var(--ink); font-weight: 600; padding-inline: 1.15rem; }
+.device-hero button[type=submit]:hover { opacity: .88; background: var(--ink); }
 main { max-width: 40rem; margin: 0 auto; padding: clamp(3.5rem, 11vw, 9rem) var(--gutter) clamp(5rem, 13vw, 10rem); }
 h1, h2 { font-family: var(--serif); line-height: 1.24; font-weight: 650; }
 h1 { margin: 0; font-size: clamp(2.2rem, 5vw, 3.8rem); letter-spacing: -.045em; text-wrap: balance; }
@@ -234,7 +242,7 @@ export function page(title, body, status = 200, setCookie, redirect = "", webOwn
     <nav aria-label="网站导航">
       <a href="/guide">使用指南</a>
       <a href="https://github.com/LIghtJUNction/ssmcp-worker">GitHub</a>
-      <a href="/oauth/verify">设备授权</a>
+      <a class="nav-device" href="/oauth/verify">设备码授权</a>
       <a href="/account/admin">${webOwner ? "账号" : "登录"}</a>
     </nav>
   </header>
@@ -270,6 +278,14 @@ export function site(request, url, user, webOwner = null) {
       return page("", `<article aria-labelledby="home-title">
         <h1 id="home-title">SSMCP<br>跨设备 MCP 网关</h1>
         <p class="intro">在你自己的中继上，连接已授权设备的文件、命令和本地 MCP 服务。将下方地址添加到支持 MCP 的客户端即可开始。</p>
+        <div class="device-hero" aria-labelledby="device-title">
+          <div class="device-hero-head">
+            <h2 id="device-title">设备码授权</h2>
+            <span class="badge ok">8 位短码 · 快速入口</span>
+          </div>
+          ${deviceForm}
+          <p>也可以直接打开 <a href="/oauth/verify">设备码授权页</a> 或使用 <strong>SSMCP 安卓版</strong> 扫描终端二维码完成授权。</p>
+        </div>
         <p class="eyebrow">MCP ENDPOINT</p>
         ${snippet(endpoint)}
       </article>
@@ -286,11 +302,8 @@ export function site(request, url, user, webOwner = null) {
         <p>无需配置文件，前台运行并自动发现挂载当前系统的可用 Shell，同时展示授权链接、授权码和终端二维码（支持 SSMCP 安卓版扫码授权）。追加 <code>--init</code> 可同时初始化本地配置。</p>
         ${snippet("ssmcp rescue " + url.host)}
       </section>
-      <section aria-labelledby="device-title">
-        <h2 id="device-title">授权新设备</h2>
-        ${deviceForm}
-        <p>也可以直接使用 <strong>SSMCP 安卓版</strong> 扫描终端中显示的二维码完成授权。</p>
-        <p class="actions"><a href="https://github.com/LIghtJUNction/ssmcp/releases">安装客户端</a><a href="/guide">连接指南</a></p>
+      <section aria-label="快捷链接">
+        <p class="actions"><a href="/oauth/verify">设备码授权页</a><a href="https://github.com/LIghtJUNction/ssmcp/releases">安装客户端</a><a href="/guide">连接指南</a></p>
       </section>
       <section aria-label="网页账号"><h2>中继账号</h2>
         ${webOwner ? `<p>已登录：<strong>${escape(webOwner)}</strong></p>`
